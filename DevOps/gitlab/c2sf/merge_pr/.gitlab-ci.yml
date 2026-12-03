@@ -45,9 +45,9 @@ merge_creation:
   stage: merge_commit_creation
   script:
     - |
-      JIRA_KEY=$(git log -1 --pretty=%B | grep -oE 'CMIS-[0-9]+' | head -1)
+      JIRA_KEY=$(git log -1 --pretty=%B | grep -oE 'CE2N-[0-9]+' | head -1)
       if [ -z "${JIRA_KEY}" ]; then
-        echo "ERROR: No CMIS-<number> key found in branch/commit — failing job"
+        echo "ERROR: No CE2N-<number> key found in branch/commit — failing job"
       exit 1
         fi
       echo "Starting items -----"
@@ -535,6 +535,8 @@ internal_code_scan:
       set -o pipefail
       export JIRA_BASE_URL="${JIRA_BASE}"
 
+      OVERALL_EXIT=0
+
       cd $CI_PROJECT_DIR
       mkdir -p /tmp/codereview-results
       if [ "$CI_COMMIT_BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
@@ -709,9 +711,6 @@ internal_code_scan:
 
       python3 /app/ci_cd/internal_code_scan_merge_request_notes.py
 
-      echo "Code quality report generated."
-
-      cat gl-code-quality-report.json
     - |
       # Exit with original code scan result after artifact is written
       exit $OVERALL_EXIT
