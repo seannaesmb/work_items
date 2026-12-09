@@ -27,9 +27,9 @@ now = datetime.now()
 formatted_date = now.strftime("%Y-%m-%d-%H-%M")
 print(f"Formatted Date: {formatted_date}")
 # Load workbook and worksheets
-wb = openpyxl.load_workbook(r"C:\projects\sbrown\Python\db_file_exports\output_csv_with_additional_columns\master_workbook_with_columns_with_relations.xlsx")
-master_ws = wb["work_packages_202602052105"]
-control_ws = wb["journals_202602052106_jira_comp"]
+wb = openpyxl.load_workbook(r"C:\\projects\\sbrown\\Python\\db_file_exports\\20261208\\CMIS\\master_output\\Master_Workbook.xlsx")
+master_ws = wb["jira_compatible_work_packages_n"]
+control_ws = wb["jira_compatible_journals_non_as"]
 
 # Step 1: Map Master column headers (Row 1) to all matching columns
 header_map = defaultdict(list)
@@ -51,7 +51,12 @@ usage_tracker = defaultdict(int)
 # Step 4: Process each row in Control sheet safely
 for row in range(2, control_ws.max_row + 1):
     row_key = control_ws.cell(row=row, column=1).value       # Column A
-    value_to_insert = control_ws.cell(row=row, column=6).value  # Column E
+    value_to_insert = control_ws.cell(row=row, column=7).value  # Column G based on deletion of first two columns
+
+    ## If using non adjusted journal sheet
+    # row_key = control_ws.cell(row=row, column=3).value       # Column C
+    # value_to_insert = control_ws.cell(row=row, column=9).value  # Column I
+
     col_header = "comment"   # Column C
 
     # Skip if row is blank or incomplete
@@ -80,8 +85,8 @@ for row in range(2, control_ws.max_row + 1):
             print(f"⚠️ Column header '{col_header_str}' not found in Master sheet")
 
 # Save workbook
-wb.save(r"C:\projects\sbrown\Python\db_file_exports\output_csv_with_additional_columns\master_workbook_with_columns_with_relations_with_comments.xlsx")
-print("✅ Done. Saved as 'master_workbook_with_columns_with_relations_with_comments.xlsx'")
+wb.save(r"C:\\projects\\sbrown\\Python\\db_file_exports\\20261208\\CMIS\\master_output\\master_workbook_with_columns_with_comments.xlsx")
+print("✅ Done. Saved as 'master_workbook_with_columns_with_comments.xlsx'")
 now = datetime.now()
 formatted_date = now.strftime("%Y-%m-%d-%H-%M")
 print(f"Formatted Date: {formatted_date}")
