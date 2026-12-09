@@ -13,7 +13,9 @@ Required:
   --main FILE            Main migration sheet (.csv or .xlsx). Column A must be
                          the OpenProject ticket number. Existing columns whose
                          header starts with "Attachment" are reused; more are
-                         added when a ticket has more attachments.
+                         added when a ticket has more attachments. In the
+                         output, every one of these columns is named exactly
+                         "Attachment" (what Jira's CSV importer expects).
   --attachments FILE     Attachments table (.csv or .xlsx) with a header row
                          containing: id, container_id, container_type, filename
                          (header names are case-insensitive). An optional
@@ -35,9 +37,33 @@ Optional:
                          cell value changes; files are still verified on disk
                          using --root. Example:
                          --prefix "file:///var/atlassian/application-data/shared-home/data/attachments/file/"
+  --sanitize-names       Write the OpenProject/CarrierWave-sanitized filename in
+                         each Attachment cell: every character other than
+                         letters, digits, "." "-" "+" becomes "_".
+                         e.g. "CMIS Tool development for the CWAMDP v1.docx"
+                           -> "CMIS_Tool_development_for_the_CWAMDP_v1.docx"
+                         Files are still verified on disk using their real
+                         names; only the cell value changes.
+  --debug                Print diagnostics on stderr: what folders/files were
+                         found under --root, and, per ticket, which attachment
+                         rows were found, whether each <id> folder exists, what
+                         is actually in it, and which name candidates were tried.
+  --debug-ticket N       With --debug, limit the per-ticket trace to ticket N
+                         (repeatable: --debug-ticket 2 --debug-ticket 17).
+                         Without it, every ticket with attachments is traced.
+  --copy-to DIR          Copy every verified attachment to
+                         <DIR>/<id>/<name>, where <name> is the sanitized name
+                         when --sanitize-names is on, otherwise the real name.
+                         Originals under --root are never modified. Upload DIR
+                         to the server so file names match the cell values.
+                         Two files in the same <id> folder that end up with the
+                         same target name are NOT copied or written to the
+                         sheet; they are reported as NAME_COLLISION in the
+                         unresolved report. DIR may not be inside --root.
   --encode               Percent-encode the <id>/<filename> part of the cell
                          (space -> %20, etc.). Use with URL-style prefixes if
-                         Jira has trouble with special characters.
+                         Jira has trouble with special characters. Mostly a
+                         no-op when combined with --sanitize-names.
   -h, --help             Show the option summary and exit.
 
 HOW A FILENAME IS MATCHED (first hit wins)
@@ -59,14 +85,20 @@ reason, detail, suggested_path. Reasons:
   FOLDER_EMPTY       folder exists but has no files
   NAME_MISMATCH      folder exists, name differs (see suggested_path)
   FILE_MISSING       folder has other files, none resemble the name
+  NAME_COLLISION     (--copy-to) another file in the same folder already
+                     claimed the same target name
 Suggested paths are never applied to the output automatically.
 
 OUTPUT NOTES
 ------------
+  - Attachment columns are all written with the identical header "Attachment"
+    (pandas would otherwise emit Attachment.1, Attachment.2, ...).
   - .xlsx output: illegal control characters are stripped and cells over
     32,767 characters are truncated (reported on stderr). Use a .csv --out
     to avoid any truncation.
   - Numeric IDs stored as floats in Excel (3688.0) are normalized to 3688.
+  - If a ticket already has values in existing Attachment cells, they are
+    overwritten starting from the first Attachment column.
 
 EXAMPLES
 --------
@@ -75,6 +107,7 @@ EXAMPLES
       --attachments attachments.csv \\
       --root "/cygdrive/c/Users/me/Downloads/file transfer/opt/openproject/files/attachment/file" \\
       --out output.csv \\
+      --sanitize-names \\
       --prefix "file:///var/atlassian/application-data/shared-home/data/attachments/file/"
 
   # Plain relative paths (no prefix), xlsx in/out, no container_type filter
@@ -87,6 +120,7 @@ import csv
 import difflib
 import os
 import re
+import shutil
 import sys
 import unicodedata
 from urllib.parse import quote, unquote
@@ -99,6 +133,23 @@ EXCEL_MAX_CELL_CHARS = 32767
 ILLEGAL_XLSX_CHARS_RE = re.compile(
     "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]"
 )
+
+# Matches "Attachment", "Attachment.1", "Attachment.2", "Attachment_" ...
+# (pandas renames duplicate headers on read; this script may also add them).
+ATTACHMENT_HEADER_RE = re.compile(r"(?i)attachment(\.\d+)?_*")
+
+
+DEBUG = False
+DEBUG_TICKETS = set()
+
+
+def dbg(msg=""):
+    if DEBUG:
+        print(f"[debug] {msg}", file=sys.stderr)
+
+
+def debug_wanted(ticket):
+    return DEBUG and (not DEBUG_TICKETS or str(ticket) in DEBUG_TICKETS)
 
 
 def clean_id_str(val):
@@ -145,21 +196,25 @@ def sanitize_for_xlsx(df):
     anything that was altered."""
     notes = []
     cleaned = df.copy()
-    for col in cleaned.columns:
-        for idx in cleaned.index:
-            val = cleaned.at[idx, col]
+    # Positional access: output headers may now contain duplicate
+    # "Attachment" names, so label-based .at[] would be ambiguous.
+    for c_pos in range(cleaned.shape[1]):
+        col_name = cleaned.columns[c_pos]
+        for r_pos in range(cleaned.shape[0]):
+            val = cleaned.iat[r_pos, c_pos]
             if not isinstance(val, str) or val == "":
                 continue
             new_val = val
             if ILLEGAL_XLSX_CHARS_RE.search(new_val):
                 new_val = ILLEGAL_XLSX_CHARS_RE.sub("", new_val)
-                notes.append((idx, col, "removed illegal control character(s)"))
+                notes.append((r_pos, col_name, "removed illegal control character(s)"))
             if len(new_val) > EXCEL_MAX_CELL_CHARS:
                 new_val = new_val[:EXCEL_MAX_CELL_CHARS]
-                notes.append((idx, col, f"truncated to {EXCEL_MAX_CELL_CHARS} chars"))
+                notes.append((r_pos, col_name, f"truncated to {EXCEL_MAX_CELL_CHARS} chars"))
             if new_val != val:
-                cleaned.at[idx, col] = new_val
+                cleaned.iat[r_pos, c_pos] = new_val
     return cleaned, notes
+
 
 def read_table(path):
     """Read a .csv or .xlsx file into a DataFrame of strings, preserving
@@ -354,8 +409,19 @@ def resolve_paths(ticket, pairs, disk_index, folder_files, unresolved_rows):
                            carrierwave_sanitize(normalize_name(raw_filename))))
 
         hit = None
+        trace = debug_wanted(ticket)
+        if trace:
+            dbg(f"ticket {ticket}: attachment id={att_id!r} filename={raw_filename!r} "
+                f"disk_filename={disk_filename!r}")
+            if att_id in folder_files:
+                dbg(f"    folder '{att_id}' EXISTS with {len(folder_files[att_id])} file(s): "
+                    f"{[ascii(f) for f in folder_files[att_id][:10]]}")
+            else:
+                dbg(f"    folder '{att_id}' NOT FOUND under root")
         for how, cand in candidates:
             key = (att_id, normalize_name(cand).lower())
+            if trace:
+                dbg(f"    try [{how}]: {ascii(cand)} -> {'HIT' if key in disk_index else 'no'}")
             if key in disk_index:
                 hit = (how, disk_index[key])
                 break
@@ -414,10 +480,53 @@ def resolve_paths(ticket, pairs, disk_index, folder_files, unresolved_rows):
     return resolved
 
 
+def target_rel_path(path, sanitize_names=False):
+    """'<id>/<real filename>' -> '<id>/<name as it should appear in the sheet
+    and in the --copy-to folder>' (sanitized when requested)."""
+    if sanitize_names:
+        att_dir, _, fname = path.partition("/")
+        fname = carrierwave_sanitize(unicodedata.normalize("NFC", fname))
+        return f"{att_dir}/{fname}"
+    return path
+
+
+def format_cell_path(path, sanitize_names=False, encode=False):
+    """Turn a verified '<id>/<real filename>' into the value written to the
+    sheet: optionally CarrierWave-sanitize the filename part, then optionally
+    percent-encode."""
+    path = target_rel_path(path, sanitize_names)
+    return quote(path, safe="/") if encode else path
+
+
+def copy_attachment(root, rel_src, rel_dst, copy_to):
+    """Copy <root>/<rel_src> to <copy_to>/<rel_dst>. Returns 'copied',
+    'skipped' (already there, same size) or raises OSError."""
+    src = os.path.join(root, *rel_src.split("/"))
+    dst = os.path.join(copy_to, *rel_dst.split("/"))
+    if os.path.isfile(dst) and os.path.getsize(dst) == os.path.getsize(src):
+        return "skipped"
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copy2(src, dst)
+    return "copied"
+
+
 def process(main_path, attachments_path, attachment_root, out_path, container_type,
-            prefix="", encode=False):
+            prefix="", encode=False, sanitize_names=False, copy_to=None):
+    if copy_to:
+        root_abs = os.path.normcase(os.path.abspath(attachment_root))
+        copy_abs = os.path.normcase(os.path.abspath(copy_to))
+        if copy_abs == root_abs or copy_abs.startswith(root_abs + os.sep):
+            raise ValueError("--copy-to must not be the same as, or inside, --root")
     disk_index, folder_files = build_disk_index(attachment_root)
     print(f"Indexed {len(disk_index)} files under {attachment_root}")
+    if DEBUG:
+        empty = [k for k, v in folder_files.items() if not v]
+        dbg(f"root: {attachment_root!r}")
+        dbg(f"{len(folder_files)} subfolder(s) found, {len(empty)} empty")
+        for k in sorted(folder_files, key=lambda x: (not x.isdigit(), int(x) if x.isdigit() else 0, x))[:15]:
+            dbg(f"    {k!r}: {len(folder_files[k])} file(s)")
+        if len(folder_files) > 15:
+            dbg(f"    ...and {len(folder_files) - 15} more folders")
 
     att_df = read_table(attachments_path)
     attachment_lookup = load_attachment_lookup(att_df, container_type_filter=container_type)
@@ -433,6 +542,13 @@ def process(main_path, attachments_path, attachment_root, out_path, container_ty
 
     existing_attachment_cols = [c for c in main_df.columns if c.lower().startswith("attachment")]
 
+    if DEBUG_TICKETS:
+        in_sheet = {clean_id_str(v) for v in main_df[issue_col]}
+        for t in sorted(DEBUG_TICKETS):
+            if t not in in_sheet:
+                dbg(f"ticket {t!r}: NOT FOUND in main sheet column '{issue_col}' "
+                    f"(compared as text after trim; '#2', 'OP-2', '0002' will not match '2')")
+
     unresolved_rows = []
     matched_tickets = 0
     max_needed = len(existing_attachment_cols)
@@ -446,6 +562,9 @@ def process(main_path, attachments_path, attachment_root, out_path, container_ty
             continue
         pairs = attachment_lookup.get(issue_key, [])
         if not pairs:
+            if debug_wanted(issue_key) and DEBUG_TICKETS:
+                dbg(f"ticket {issue_key!r}: in main sheet but NO attachment rows have "
+                    f"container_id={issue_key!r} (check container_id / --container-type)")
             continue
         resolved = resolve_paths(issue_key, pairs, disk_index, folder_files, unresolved_rows)
         if resolved:
@@ -453,7 +572,8 @@ def process(main_path, attachments_path, attachment_root, out_path, container_ty
             max_needed = max(max_needed, len(resolved))
             matched_tickets += 1
 
-    # Add extra "Attachment" columns if needed
+    # Add extra "Attachment" columns if needed (internal unique names; they are
+    # all renamed back to plain "Attachment" just before writing)
     while len(existing_attachment_cols) < max_needed:
         new_col_name = "Attachment" if not existing_attachment_cols else f"Attachment.{len(existing_attachment_cols)}"
         # avoid collisions if that name somehow already exists
@@ -462,13 +582,51 @@ def process(main_path, attachments_path, attachment_root, out_path, container_ty
         main_df[new_col_name] = ""
         existing_attachment_cols.append(new_col_name)
 
+    claimed = {}   # (id, target name lower) -> source rel path   (for --copy-to)
+    copy_stats = {"copied": 0, "skipped": 0, "failed": 0, "collisions": 0}
     for idx, resolved in per_row_resolved.items():
-        for i, path in enumerate(resolved):
-            cell = quote(path, safe="/") if encode else path
-            main_df.at[idx, existing_attachment_cols[i]] = f"{prefix}{cell}"
+        ticket = clean_id_str(main_df.at[idx, issue_col])
+        col_i = 0
+        for path in resolved:
+            target = target_rel_path(path, sanitize_names)
+            if copy_to:
+                tkey = (target.partition("/")[0], target.partition("/")[2].lower())
+                if tkey in claimed and claimed[tkey] != path:
+                    copy_stats["collisions"] += 1
+                    unresolved_rows.append({
+                        "ticket": ticket, "id": path.partition("/")[0],
+                        "filename_in_sheet": path.partition("/")[2],
+                        "filename_repr": ascii(path.partition("/")[2]),
+                        "reason": "NAME_COLLISION",
+                        "detail": f"target '{target}' already used by '{claimed[tkey]}'",
+                        "suggested_path": "",
+                    })
+                    continue
+                claimed[tkey] = path
+                try:
+                    copy_stats[copy_attachment(attachment_root, path, target, copy_to)] += 1
+                except OSError as e:
+                    copy_stats["failed"] += 1
+                    print(f"ERROR: could not copy '{path}' -> '{target}': {e}", file=sys.stderr)
+                    continue
+            cell = format_cell_path(path, sanitize_names=sanitize_names, encode=encode)
+            main_df.at[idx, existing_attachment_cols[col_i]] = f"{prefix}{cell}"
+            col_i += 1
 
-    write_table(main_df, out_path)
+    # Restore repeated "Attachment" headers. pandas mangles duplicate headers
+    # to "Attachment.1", "Attachment.2", ...; Jira's CSV importer expects the
+    # same header name on every attachment column.
+    out_df = main_df.copy()
+    out_df.columns = [
+        "Attachment" if ATTACHMENT_HEADER_RE.fullmatch(c) else c
+        for c in out_df.columns
+    ]
+
+    write_table(out_df, out_path)
     print(f"Matched attachments for {matched_tickets} ticket(s). Wrote {out_path}")
+    if copy_to:
+        print(f"Copy to {copy_to}: {copy_stats['copied']} copied, {copy_stats['skipped']} already present, "
+              f"{copy_stats['failed']} failed, {copy_stats['collisions']} name collision(s)")
 
     if unresolved_rows:
         report_path = os.path.splitext(out_path)[0] + "_unresolved.csv"
@@ -488,6 +646,7 @@ def process(main_path, attachments_path, attachment_root, out_path, container_ty
             "FOLDER_EMPTY": "folder exists but is empty (file missing from the copy)",
             "NAME_MISMATCH": "folder exists, name differs -> see suggested_path column",
             "FILE_MISSING": "folder has other files, none resemble the name",
+            "NAME_COLLISION": "two files map to the same target name (--copy-to); not copied or written",
         }
         for reason, n in sorted(counts.items(), key=lambda kv: -kv[1]):
             print(f"  {n:6d}  {reason}: {meaning.get(reason, '')}")
@@ -506,20 +665,34 @@ def main():
     parser.add_argument("--out", required=True, help="Output path (.csv or .xlsx)")
     parser.add_argument("--container-type", default="WorkPackage", help="Filter attachments to this container_type (default: WorkPackage). Pass '' to disable filtering.")
     parser.add_argument("--prefix", default="", help="Text written before <id>/<filename> in each Attachment cell, e.g. file:///var/atlassian/application-data/shared-home/data/attachments/file/")
+    parser.add_argument("--sanitize-names", action="store_true",
+                        help="Write the CarrierWave-sanitized filename in each Attachment cell "
+                             "(characters other than letters, digits, '.', '-', '+' become '_'). "
+                             "Files are still verified on disk using their real names.")
+    parser.add_argument("--debug", action="store_true", help="Print folder/ticket diagnostics on stderr")
+    parser.add_argument("--debug-ticket", action="append", default=[], metavar="N",
+                        help="With --debug, only trace this ticket number (repeatable)")
+    parser.add_argument("--copy-to", default="", metavar="DIR",
+                        help="Copy each verified attachment to <DIR>/<id>/<name> (sanitized if --sanitize-names). Originals are untouched.")
     parser.add_argument("--encode", action="store_true", help="Percent-encode the <id>/<filename> part (spaces -> %%20 etc.) for URL-style prefixes")
     args = parser.parse_args()
+
+    global DEBUG, DEBUG_TICKETS
+    DEBUG = args.debug or bool(args.debug_ticket)
+    DEBUG_TICKETS = {clean_id_str(t) for t in args.debug_ticket}
 
     args.main = to_native_path(args.main)
     args.attachments = to_native_path(args.attachments)
     args.root = to_native_path(args.root)
     args.out = to_native_path(args.out)
+    args.copy_to = to_native_path(args.copy_to) if args.copy_to else ""
 
     container_type = args.container_type if args.container_type else None
     prefix = args.prefix
     if prefix and not prefix.endswith("/"):
         prefix += "/"
     process(args.main, args.attachments, args.root, args.out, container_type,
-            prefix=prefix, encode=args.encode)
+            prefix=prefix, encode=args.encode, sanitize_names=args.sanitize_names, copy_to=args.copy_to or None)
 
 
 if __name__ == "__main__":
