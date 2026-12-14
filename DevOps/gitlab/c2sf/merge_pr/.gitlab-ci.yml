@@ -13,11 +13,15 @@ workflow:
     # * Merge request source branch starts with "generated" [gerrit-generated-dev]
     # * Commit title starts with "Merge <branch> into"
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && ($CI_MERGE_REQUEST_TITLE =~ /^Revert "/ || $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^revert-/) || $CI_PIPELINE_SOURCE == "merge_request_event" || $CI_COMMIT_TITLE =~ /^Merge\s+[bB]ranch/ || $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^\S+generated\S+$/ || $CI_COMMIT_TITLE =~ /^Merge\s+\S+\sinto/ '
-      when:
-        never
-        # - if: '$CI_COMMIT_BRANCH == "test-gerrit-generate-dev" && $CI_COMMIT_TITLE =~ /^Merge\s+[bB]ranch/'
-        # - if: '$CI_COMMIT_TITLE =~ /^Merge\s+[bB]ranch/'
-        # - if: '$CI_COMMIT_BRANCH == "test-gerrit-generate-dev" && $CI_COMMIT_TITLE =~ /^Merge/'
+      when: never
+    - if: "$CI_COMMIT_TITLE =~ /^Revert/"
+      when: never
+    # - if: '$CI_COMMIT_BRANCH == "gerrit-generated-dev" || $CI_COMMIT_BRANCH == "development"'
+    #   when:
+    #     never
+    # - if: '$CI_COMMIT_BRANCH == "test-gerrit-generate-dev" && $CI_COMMIT_TITLE =~ /^Merge\s+[bB]ranch/'
+    # - if: '$CI_COMMIT_TITLE =~ /^Merge\s+[bB]ranch/'
+    # - if: '$CI_COMMIT_BRANCH == "test-gerrit-generate-dev" && $CI_COMMIT_TITLE =~ /^Merge/'
     - when: always
 
 stages: # List of stages for jobs, and their order of execution
@@ -56,7 +60,7 @@ merge_creation:
       SHORT_SHA="${CI_COMMIT_SHORT_SHA}"
       echo "Checking existing MR's"
       # Check for any existing MR (open or merged) from this source branch targeting test-gerrit-generate-dev
-      EXISTING_MRS=$(curl --insecure --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests?source_branch=${SOURCE_BRANCH}&target_branch=test-gerrit-generate-dev&state=all")
+      EXISTING_MRS=$(curl --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests?source_branch=${SOURCE_BRANCH}&target_branch=test-gerrit-generate-dev&state=all")
       echo ${EXISTING_MRS}
 
       echo "Counting now ---"
@@ -81,14 +85,14 @@ merge_creation:
 
       if [ -n "${OPEN_MR_IID}" ]; then
         echo "Open MR !${OPEN_MR_IID} already exists for ${SOURCE_BRANCH} — updating title/squash message only"
-        curl --insecure --request PUT "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests/${OPEN_MR_IID}" \
+        curl --request PUT "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests/${OPEN_MR_IID}" \
           --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
           --data-urlencode "title=${TITLE}" \
           --data-urlencode "squash_commit_message=${SQUASH_MSG}"
           echo "In if already exist"
       else
         echo "Creating new MR for ${SOURCE_BRANCH}"
-        RESPONSE=$(curl --insecure --request POST "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests" \
+        RESPONSE=$(curl --request POST "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests" \
           --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
           --data-urlencode "source_branch=${SOURCE_BRANCH}" \
           --data-urlencode "target_branch=test-gerrit-generate-dev" \
@@ -103,7 +107,7 @@ merge_creation:
         if [ -z "${NEW_IID}" ]; then
           # 409-style race: another job created it between our check and our POST.
           # Re-fetch by source_branch rather than parsing the error body (per your existing pattern)
-          NEW_IID=$(curl --insecure --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
+          NEW_IID=$(curl --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
             "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests?source_branch=${SOURCE_BRANCH}&target_branch=test-gerrit-generate-dev&state=opened" \
             | jq '.[0].iid // empty')
             echo "In IF no new id"
@@ -129,21 +133,21 @@ merge_creation:
 
       echo "-------------${TEST_TITLE}-----------------""
 
-      EXISTING_TEST_MRS=$(curl --insecure --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests?source_branch=${SOURCE_BRANCH}&target_branch=${TEST_TARGET_BRANCH}&state=all")
+      EXISTING_TEST_MRS=$(curl --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests?source_branch=${SOURCE_BRANCH}&target_branch=${TEST_TARGET_BRANCH}&state=all")
       echo ${EXISTING_TEST_MRS}
       echo "-------------${TEST_TITLE}-----------------""
       OPEN_TEST_MR_IID=$(echo "${EXISTING_TEST_MRS}" | jq '[.[] | select(.state == "opened")] | .[0].iid // empty')
 
       if [ -n "${OPEN_TEST_MR_IID}" ]; then
         echo "Open test MR !${OPEN_TEST_MR_IID} already exists for ${SOURCE_BRANCH} — updating title/squash message only"
-        curl --insecure --request PUT "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests/${OPEN_TEST_MR_IID}" \
+        curl --request PUT "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests/${OPEN_TEST_MR_IID}" \
           --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
           --data-urlencode "title=${TEST_TITLE}" \
           --data-urlencode "squash_commit_message=${TEST_SQUASH_MSG}"
           echo "In if test MR already exists"
       else
         echo "Creating new standby MR for ${SOURCE_BRANCH} -> ${TEST_TARGET_BRANCH} (draft)"
-        TEST_RESPONSE=$(curl --insecure --request POST "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests" \
+        TEST_RESPONSE=$(curl --request POST "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests" \
           --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
           --data-urlencode "source_branch=${SOURCE_BRANCH}" \
           --data-urlencode "target_branch=${TEST_TARGET_BRANCH}" \
@@ -156,7 +160,7 @@ merge_creation:
 
         if [ -z "${NEW_TEST_IID}" ]; then
           # Same 409-style race handling as the dev MR block above
-          NEW_TEST_IID=$(curl --insecure --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
+          NEW_TEST_IID=$(curl --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
             "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests?source_branch=${SOURCE_BRANCH}&target_branch=${TEST_TARGET_BRANCH}&state=opened" \
             | jq '.[0].iid // empty')
             echo "In IF no new test id"
@@ -169,18 +173,18 @@ merge_creation:
 
       # MR_TITLE="${CI_COMMIT_REF_NAME}" 
 
-      # MR_IID=$(curl --fail --insecure --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests?source_branch=${CI_COMMIT_REF_NAME}&state=opened"| jq -r '.[0].iid')
+      # MR_IID=$(curl --fail --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests?source_branch=${CI_COMMIT_REF_NAME}&state=opened"| jq -r '.[0].iid')
 
       # echo "MERGE IID ${MR_IID}"
       # # * Checks if the merge request already exists, if not it creates a new merge request with the current branch as source and test-gerrit-generate-dev as target
       # if [ -z "$MR_IID" ] || [ "$MR_IID" == "null" ]; then
       #   echo "IN IF STATEMENT ---"
-      # curl --fail --insecure -X POST --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" --header "Content-Type: application/json" --data '{"source_branch":   "'"${CI_COMMIT_REF_NAME}"'","target_branch": "test-gerrit-generate-dev","title": "'"${MR_TITLE}"'","squash": true}' "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests"
+      # curl --fail -X POST --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" --header "Content-Type: application/json" --data '{"source_branch":   "'"${CI_COMMIT_REF_NAME}"'","target_branch": "test-gerrit-generate-dev","title": "'"${MR_TITLE}"'","squash": true}' "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests"
       # echo "IN ELSE STATEMENT"
       # fi
-      # MR_IID=$(curl --fail --insecure --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests?source_branch=${CI_COMMIT_REF_NAME}&state=opened"| jq -r '.[0].iid')
+      # MR_IID=$(curl --fail --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests?source_branch=${CI_COMMIT_REF_NAME}&state=opened"| jq -r '.[0].iid')
 
-      # curl --fail --insecure -X PUT --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" --header "Content-Type: application/json" --data '{"auto_merge": true}' "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests/${MR_IID}/merge"
+      # curl --fail -X PUT --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" --header "Content-Type: application/json" --data '{"auto_merge": true}' "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests/${MR_IID}/merge"
   retry: 2
   rules:
     - if: '$CI_PIPELINE_SOURCE != "merge_request_event"'
@@ -206,8 +210,8 @@ fortify_version_create:
         VERSION=$MR_ID
         fi
 
-      # curl --insecure -X 'POST'  "https://fortify.c2sf.mil/api/v1/projectVersions"   -H "accept: application/json"   -H "Authorization: FortifyToken ${FORTIFY_API_TOKEN}"   -H "Content-Type: application/json"   -d '{ "name" : "'"$VERSION"'" , "active" : true, "committed": false, "project" : { "id" : "184" }, "issueTemplateId": "Prioritized-HighRisk-Project-Template" }' > version_create.json 
-                        curl --insecure -X 'POST' 'https://fortify.c2sf.mil/api/v1/projectVersions' \
+      # curl -X 'POST'  "https://fortify.c2sf.mil/api/v1/projectVersions"   -H "accept: application/json"   -H "Authorization: FortifyToken ${FORTIFY_API_TOKEN}"   -H "Content-Type: application/json"   -d '{ "name" : "'"$VERSION"'" , "active" : true, "committed": false, "project" : { "id" : "184" }, "issueTemplateId": "Prioritized-HighRisk-Project-Template" }' > version_create.json 
+                        curl -X 'POST' 'https://fortify.c2sf.mil/api/v1/projectVersions' \
         -H 'accept: application/json' \
         -H "Authorization: FortifyToken ${FORTIFY_API_TOKEN}" \
         -H 'Content-Type: application/json' \
@@ -219,7 +223,7 @@ fortify_version_create:
           "issueTemplateId": "Prioritized-HighRisk-Project-Template"
         }' > version_create.json
     - |
-      curl --insecure -X "GET" "https://fortify.c2sf.mil/api/v1/projectVersions?q=name:$VERSION&projectId=184" -H "accept: application/json" -H "Authorization: FortifyToken ${FORTIFY_API_TOKEN}" -H "Content-Type: application/json" > app.json
+      curl -X "GET" "https://fortify.c2sf.mil/api/v1/projectVersions?q=name:$VERSION&projectId=184" -H "accept: application/json" -H "Authorization: FortifyToken ${FORTIFY_API_TOKEN}" -H "Content-Type: application/json" > app.json
     - |
 
 
@@ -233,8 +237,8 @@ fortify_version_create:
 
         if [[ $(cat app.json | jq .count) -eq "0" ]]; then
             echo "Creating new version"
-            # curl --insecure -X 'POST'   'https://fortify.c2sf.mil/api/v1/projectVersions'   -H 'accept: application/json'   -H 'Authorization: FortifyToken ${FORTIFY_API_TOKEN}'   -H 'Content-Type: application/json'   -d '{ "name" : "'"$VERSION"'" , "active" : true, "committed": false, "project" : { "id" : 184 }, "issueTemplateId": "Prioritized-HighRisk-Project-Template","attributeDefinitionId": "Development Phase","values": [{"value": "New"}] }' > version_create.json
-                  curl --insecure -X 'POST' 'https://fortify.c2sf.mil/api/v1/projectVersions' \
+            # curl -X 'POST'   'https://fortify.c2sf.mil/api/v1/projectVersions'   -H 'accept: application/json'   -H 'Authorization: FortifyToken ${FORTIFY_API_TOKEN}'   -H 'Content-Type: application/json'   -d '{ "name" : "'"$VERSION"'" , "active" : true, "committed": false, "project" : { "id" : 184 }, "issueTemplateId": "Prioritized-HighRisk-Project-Template","attributeDefinitionId": "Development Phase","values": [{"value": "New"}] }' > version_create.json
+                  curl -X 'POST' 'https://fortify.c2sf.mil/api/v1/projectVersions' \
         -H 'accept: application/json' \
         -H "Authorization: FortifyToken ${FORTIFY_API_TOKEN}" \
         -H 'Content-Type: application/json' \
@@ -248,7 +252,7 @@ fortify_version_create:
           # Extract the new version's ID from the create response
             numerical_id=$( jq -r '.data.id' version_create.json )
 
-        curl --insecure -X 'PUT' "https://fortify.c2sf.mil/api/v1/projectVersions/${numerical_id}/attributes" \
+        curl -X 'PUT' "https://fortify.c2sf.mil/api/v1/projectVersions/${numerical_id}/attributes" \
           -H 'accept: application/json' \
           -H "Authorization: FortifyToken ${FORTIFY_API_TOKEN}" \
           -H 'Content-Type: application/json' \
@@ -286,12 +290,12 @@ fortify_version_create:
 
        echo "Adding new attributes to version"
        echo "################################"
-       curl --insecure -X PUT "https://fortify.c2sf.mil/api/v1/projectVersions/$id_creation/attributes" -H "Authorization: FortifyToken $FORTIFY_API_TOKEN" -H "Content-Type: application/json" -H "accept: application/json" -d '[{"attributeDefinitionId": 5, "values": [{"guid": "Active"}], "value": null},{"attributeDefinitionId": 6, "values": [{"guid": "Internal"}], "value": null},{"attributeDefinitionId": 7, "values": [{"guid": "internalnetwork"}], "value": null}]'
+       curl -X PUT "https://fortify.c2sf.mil/api/v1/projectVersions/$id_creation/attributes" -H "Authorization: FortifyToken $FORTIFY_API_TOKEN" -H "Content-Type: application/json" -H "accept: application/json" -d '[{"attributeDefinitionId": 5, "values": [{"guid": "Active"}], "value": null},{"attributeDefinitionId": 6, "values": [{"guid": "Internal"}], "value": null},{"attributeDefinitionId": 7, "values": [{"guid": "internalnetwork"}], "value": null}]'
        echo "################################"
 
         echo "##########################"
         echo "Committing $numerical_id"
-        curl --insecure -X "PUT" "https://fortify.c2sf.mil/api/v1/projectVersions/$id_creation" -H "accept: application/json" -H "Authorization: FortifyToken ${FORTIFY_API_TOKEN}" -H "Content-Type: application/json" -d '{ "committed" : true }' | jq
+        curl -X "PUT" "https://fortify.c2sf.mil/api/v1/projectVersions/$id_creation" -H "accept: application/json" -H "Authorization: FortifyToken ${FORTIFY_API_TOKEN}" -H "Content-Type: application/json" -d '{ "committed" : true }' | jq
         echo "##########################"  
         exit 0
   retry: 2
@@ -378,7 +382,7 @@ fortify_scan: # This job runs in the build stage, which runs first.
     - echo $VERSION
     - fortifyclient -debug -url $FORTIFY_URL -authtoken $FORTIFY_TOKEN uploadFPR -file $FPRNAME -application $PROJECT -applicationVersion $VERSION
     - |
-      curl --insecure -X "GET" \
+      curl -X "GET" \
       "https://fortify.c2sf.mil/api/v1/projectVersions?q=name:$VERSION&projectId=184" \
       -H "accept: application/json" \
       -H "Authorization: FortifyToken ${FORTIFY_API_TOKEN}" \
@@ -416,7 +420,7 @@ fortify_auto_approve:
       ls -ltrh $CI_PROJECT_DIR
       VERSION_ID=$(jq -r '.data[0].id' $CI_PROJECT_DIR/app.json)
       echo $VERSION_ID
-      curl --insecure -X GET \
+      curl -X GET \
       "https://fortify.c2sf.mil/api/v1/projectVersions/${VERSION_ID}/artifacts" \
       -H "Authorization: FortifyToken ${FORTIFY_API_TOKEN}" \
       -H "accept: application/json" > artifacts.json
@@ -438,7 +442,7 @@ fortify_auto_approve:
         done
         ./fcli ssc artifact approve $ARTIFACT_ID -m "Automated CI approval"
 
-      # curl --insecure -X POST \
+      # curl -X POST \
       # "https://fortify.c2sf.mil/api/v1/projectVersions/${VERSION_ID}/artifacts/${ARTIFACT_ID}/approve" \
       # -H "Authorization: FortifyToken ${FORTIFY_API_TOKEN}" \
       # -H "Content-Type: application/json" \
@@ -462,7 +466,7 @@ jira_ticket_apply_fortify_url:
       artifacts: true
   script:
     # - |
-    #  curl --insecure -X "GET" "https://fortify.c2sf.mil/api/v1/projectVersions?q=name:$VERSION&projectId=184" -H "accept: application/json" -H "Authorization: FortifyToken ${FORTIFY_API_TOKEN}" -H "Content-Type: application/json" > app.json
+    #  curl -X "GET" "https://fortify.c2sf.mil/api/v1/projectVersions?q=name:$VERSION&projectId=184" -H "accept: application/json" -H "Authorization: FortifyToken ${FORTIFY_API_TOKEN}" -H "Content-Type: application/json" > app.json
     - |
       if [[ -f version_create.json || -f app.json ]]; then
           if [[ "$( cat version_create.json | jq -c '.responseCode' )" -eq "400" && "$( cat version_create.json | jq -c '.message' )" =~ "duplicate name" ]]; then
@@ -483,7 +487,7 @@ jira_ticket_apply_fortify_url:
 
       ## LABEL - customfield_10272 
       ## FORTIFY_URL - Staging is - customfield_11300
-      curl --fail --show-error --insecure -X PUT   "https://jira.c2sf.mil/rest/api/2/issue/$issue_key"   -H 'accept: application/json'   -H "Authorization: Bearer $JIRA_TOKEN"   -H 'Content-Type: application/json' -d '{ "fields": { "customfield_16919":"'"https://fortify.c2sf.mil/html/ssc/version/$id_creation"'"} }'
+      curl --fail --show-error -X PUT   "https://jira.c2sf.mil/rest/api/2/issue/$issue_key"   -H 'accept: application/json'   -H "Authorization: Bearer $JIRA_TOKEN"   -H 'Content-Type: application/json' -d '{ "fields": { "customfield_16919":"'"https://fortify.c2sf.mil/html/ssc/version/$id_creation"'"} }'
       EXIT=$?
 
       python3 - <<'PYEOF'
@@ -511,7 +515,7 @@ jira_ticket_apply_fortify_url:
       PYEOF
 
       # Remove <customfield> and make customfield used for URL
-      ##curl --fail --show-error --insecure -X PUT   'https://jira.c2sf.mil/rest/api/2/issue/CMIS-5'   -H 'accept: application/json'   -H 'Authorization: Bearer NDQ3MzI1MTQyNDQ3OkT4XjaTTxydR4566Py1lQwCl5Bs'   -H 'Content-Type: application/json' -d '{ "update": { "<customfield>": [ { "set": "'"https://fortify.c2sf.mil/html/ssc/version/$id_creation"'" } ] } }'
+      ##curl --fail --show-error -X PUT   'https://jira.c2sf.mil/rest/api/2/issue/CMIS-5'   -H 'accept: application/json'   -H 'Authorization: Bearer NDQ3MzI1MTQyNDQ3OkT4XjaTTxydR4566Py1lQwCl5Bs'   -H 'Content-Type: application/json' -d '{ "update": { "<customfield>": [ { "set": "'"https://fortify.c2sf.mil/html/ssc/version/$id_creation"'" } ] } }'
 
   rules:
     - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gerrit-generated-dev" || $CI_PIPELINE_SOURCE == "merge_request_event"'
@@ -530,7 +534,7 @@ internal_code_scan:
 
   script:
     # - |
-    #  curl --insecure -X "GET" "https://fortify.c2sf.mil/api/v1/projectVersions?q=name:$VERSION&projectId=184" -H "accept: application/json" -H "Authorization: FortifyToken ${FORTIFY_API_TOKEN}" -H "Content-Type: application/json" > app.json
+    #  curl -X "GET" "https://fortify.c2sf.mil/api/v1/projectVersions?q=name:$VERSION&projectId=184" -H "accept: application/json" -H "Authorization: FortifyToken ${FORTIFY_API_TOKEN}" -H "Content-Type: application/json" > app.json
     - |
       set -o pipefail
       export JIRA_BASE_URL="${JIRA_BASE}"
@@ -719,10 +723,10 @@ internal_code_scan:
       ## LABEL - customfield_10272 
       ## FORTIFY_URL - Staging is - customfield_11300
       ##---orig--##
-      #curl --fail --show-error --insecure -X PUT   "https://jira.c2sf.mil/rest/api/2/issue/$issue_key"   -H 'accept: application/json'   -H "Authorization: Bearer $JIRA_TOKEN"   -H 'Content-Type: application/json' -d '{ "fields": { "customfield_16919":"'"https://fortify.c2sf.mil/html/ssc/version/$id_creation"'"} }'
+      #curl --fail --show-error -X PUT   "https://jira.c2sf.mil/rest/api/2/issue/$issue_key"   -H 'accept: application/json'   -H "Authorization: Bearer $JIRA_TOKEN"   -H 'Content-Type: application/json' -d '{ "fields": { "customfield_16919":"'"https://fortify.c2sf.mil/html/ssc/version/$id_creation"'"} }'
 
       # Remove <customfield> and make customfield used for URL
-      ##curl --fail --show-error --insecure -X PUT   'https://jira.c2sf.mil/rest/api/2/issue/CMIS-5'   -H 'accept: application/json'   -H 'Authorization: Bearer NDQ3MzI1MTQyNDQ3OkT4XjaTTxydR4566Py1lQwCl5Bs'   -H 'Content-Type: application/json' -d '{ "update": { "<customfield>": [ { "set": "'"https://fortify.c2sf.mil/html/ssc/version/$id_creation"'" } ] } }'
+      ##curl --fail --show-error -X PUT   'https://jira.c2sf.mil/rest/api/2/issue/CMIS-5'   -H 'accept: application/json'   -H 'Authorization: Bearer NDQ3MzI1MTQyNDQ3OkT4XjaTTxydR4566Py1lQwCl5Bs'   -H 'Content-Type: application/json' -d '{ "update": { "<customfield>": [ { "set": "'"https://fortify.c2sf.mil/html/ssc/version/$id_creation"'" } ] } }'
 
   rules:
     - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gerrit-generated-dev"'
