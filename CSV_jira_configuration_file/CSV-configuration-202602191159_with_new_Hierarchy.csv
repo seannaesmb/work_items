@@ -37,6 +37,9 @@
     "author": {
       "jira.field": "creator"
     },
+    "reporter": {
+    "jira.field": "reporter"
+    },
     "subject": {
       "jira.field": "summary"
     },
@@ -133,6 +136,51 @@
       "43": "sbrown2"
     },
     "creator": {
+      "45": "sbrown2",
+      "1022": "sbrown2",
+      "154": "sbrown2",
+      "10": "sbrown2",
+      "15": "sbrown2",
+      "16": "sbrown2",
+      "17": "sbrown2",
+      "1033": "sbrown2",
+      "1026": "sbrown2",
+      "6": "sbrown2",
+      "7": "sbrown2",
+      "8": "sbrown2",
+      "9": "sbrown2",
+      "20": "sbrown2",
+      "21": "sbrown2",
+      "22": "lwildy",
+      "23": "sbrown2",
+      "67": "67",
+      "24": "sbrown2",
+      "25": "sbrown2",
+      "26": "sbrown2",
+      "27": "27",
+      "28": "sbrown2",
+      "29": "jburnham",
+      "1044": "djohnson2",
+      "1041": "sbrown2",
+      "1035": "sbrown2",
+      "1014": "ksartorius",
+      "30": "30",
+      "32": "sbrown2",
+      "33": "sbrown2",
+      "34": "sbrown2",
+      "35": "35",
+      "38": "sbrown2",
+      "39": "sbrown2",
+      "1010": "sbrown2",
+      "143": "sbrown2",
+      "145": "sbrown2",
+      "1004": "sbrown2",
+      "40": "sbrown2",
+      "41": "sbrown2",
+      "42": "sbrown2",
+      "43": "sbrown2"
+    },
+      "reporter": {
       "45": "sbrown2",
       "1022": "sbrown2",
       "154": "sbrown2",
@@ -288,7 +336,7 @@
       "246": "CMIS 2026-05-May",
       "247": "CMIS 2026-06-June",
       "248": "CMIS 2026-07-July",
-      "249": "CMIS 2026-08-August"
+      "249": "CMIS 2026-08-August",
       "250": "CMIS 2026-09-September",
       "251": "CMIS 2026-10-October",
       "252": "CMIS 2026-11-November",
@@ -297,7 +345,7 @@
     "type": {
       "Documentation": "Task",
       "Risk": "Initiative",
-      "Requirement": "Story",
+      "Requirement": "Epic",
       "Meeting": "Task",
       "Improvement": "Story",
       "Defect": "Bug",
