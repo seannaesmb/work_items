@@ -32,6 +32,7 @@ stages: # List of stages for jobs, and their order of execution
   - security
   - internal_code_scanners
   - report
+  - fortify_scan_key_branches
 
 variables:
   FPRNAME: fpr_report.fpr
@@ -187,6 +188,8 @@ merge_creation:
       # curl --fail -X PUT --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" --header "Content-Type: application/json" --data '{"auto_merge": true}' "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests/${MR_IID}/merge"
   retry: 2
   rules:
+    - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gerrit-generated-dev"'
+      when: never # Do not run the pipeline for these branches
     - if: '$CI_PIPELINE_SOURCE != "merge_request_event"'
       when: always
 
@@ -514,9 +517,6 @@ jira_ticket_apply_fortify_url:
       print(json.dumps(result, indent=2))
       PYEOF
 
-      # Remove <customfield> and make customfield used for URL
-      ##curl --fail --show-error -X PUT   'https://jira.c2sf.mil/rest/api/2/issue/CMIS-5'   -H 'accept: application/json'   -H 'Authorization: Bearer NDQ3MzI1MTQyNDQ3OkT4XjaTTxydR4566Py1lQwCl5Bs'   -H 'Content-Type: application/json' -d '{ "update": { "<customfield>": [ { "set": "'"https://fortify.c2sf.mil/html/ssc/version/$id_creation"'" } ] } }'
-
   rules:
     - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gerrit-generated-dev" || $CI_PIPELINE_SOURCE == "merge_request_event"'
       when: never # Do not run the pipeline for these branches
@@ -628,89 +628,8 @@ internal_code_scan:
       print(json.dumps(result, indent=2))
       PYEOF
 
-      #---------------------------------# 
-      # Convert json to code quality report for GitLab
-      #---------------------------------#
-
-      # python3 - <<'PYEOF'
-      # import json
-      # import re
-      # import hashlib
-      # import subprocess
-      # import os
-
-      # def build_path_lookup(repo_root=None):
-      #     """Map bare filename -> full path, by walking the directory tree."""
-      #     repo_root = repo_root or os.environ.get("CI_BUILDS_DIR/CI_PROJECT_PATH/", ".")
-      #     mapping = {}
-      #     for dirpath, _, filenames in os.walk(repo_root):
-      #         for name in filenames:
-      #             full_path = os.path.join(dirpath, name)
-      #             mapping.setdefault(name, full_path)
-      #     return mapping
-
-      # def normalize_path(file_path, path_lookup):
-      #     return path_lookup.get(os.path.basename(file_path), file_path)
-
-      # def convert_report():
-      #     path_lookup = build_path_lookup()
-      #     try:
-      #         with open('internal_code_scan_scan_result.json', 'r') as f:
-      #             data = json.load(f)
-      #     except FileNotFoundError:
-      #         print("Error: internal_code_scan_scan_result.json not found.")
-      #         return
-
-      #     gitlab_issues = []
-
-      #     for finding in data.get("file_findings", []):
-      #         file_path = normalize_path(finding.get("file", "unknown_file"), path_lookup)
-      #         raw_issues = finding.get("issues", "")
-      #         print(f"Processing file: {file_path}")
-      #         # Split at "LEGEND" and explicitly take the first part (index 0) as a string
-      #         clean_issues_text = raw_issues.split("LEGEND")[0]
-
-      #         # FIXED: re.findall now receives a valid string instead of a Python list
-      #         matches = re.findall(r"Line\s+(\d+):\s*([^;\n]+)", clean_issues_text)
-
-      #         for line_str, description in matches:
-      #             try:
-      #                 line_num = int(line_str)
-      #                 clean_desc = description.strip()
-
-      #                 fingerprint_source = f"{file_path}:{line_num}:{clean_desc}"
-      #                 fingerprint = hashlib.sha256(fingerprint_source.encode('utf-8')).hexdigest()
-
-      #                 gitlab_issue = {
-      #                     "description": f"Prohibited tag found: {clean_desc}",
-      #                     "check_name": "prohibited-cfml-tags",
-      #                     "fingerprint": fingerprint,
-      #                     "severity": "major",
-      #                     "location": {
-      #                         "path": file_path,
-      #                         "lines": {
-      #                             "begin": line_num
-      #                         }
-      #                     }
-      #                 }
-      #                 print("Keys:", list(data.keys()))
-      #                 print("file_findings count:", len(data.get("file_findings", [])))
-      #                 gitlab_issues.append(gitlab_issue)
-      #             except ValueError:
-      #                 continue
-
-      #     with open('./gl-code-quality-report.json', 'w') as f:
-      #         json.dump(gitlab_issues, f, indent=2)
-
-      # if __name__ == "__main__":
-      #     convert_report()
-
-      # PYEOF
-
-
       ## ---
-      # Attempting to do inline comments
-            REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+      REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
       SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 
       python3 /app/ci_cd/internal_code_scan_merge_request_notes.py
@@ -724,9 +643,6 @@ internal_code_scan:
       ## FORTIFY_URL - Staging is - customfield_11300
       ##---orig--##
       #curl --fail --show-error -X PUT   "https://jira.c2sf.mil/rest/api/2/issue/$issue_key"   -H 'accept: application/json'   -H "Authorization: Bearer $JIRA_TOKEN"   -H 'Content-Type: application/json' -d '{ "fields": { "customfield_16919":"'"https://fortify.c2sf.mil/html/ssc/version/$id_creation"'"} }'
-
-      # Remove <customfield> and make customfield used for URL
-      ##curl --fail --show-error -X PUT   'https://jira.c2sf.mil/rest/api/2/issue/CMIS-5'   -H 'accept: application/json'   -H 'Authorization: Bearer NDQ3MzI1MTQyNDQ3OkT4XjaTTxydR4566Py1lQwCl5Bs'   -H 'Content-Type: application/json' -d '{ "update": { "<customfield>": [ { "set": "'"https://fortify.c2sf.mil/html/ssc/version/$id_creation"'" } ] } }'
 
   rules:
     - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gerrit-generated-dev"'
@@ -1004,6 +920,8 @@ pipeline_summary:
       #   exit 1
       # fi
   rules:
+    - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gerrit-generated-dev"'
+      when: never # Do not run the pipeline for these branches
     - if: '$CI_PIPELINE_SOURCE != "merge_request_event"'
       when: always
   artifacts:
@@ -1011,3 +929,43 @@ pipeline_summary:
       - jira_comment.txt
       - jira_issue_key.txt
     expire_in: 1 day
+
+fortify_scan_branches_core: #
+  image: docker-registry.c2sf.mil/factory/fortify-sca:latest
+  stage: fortify_scan_key_branches
+
+  script:
+    - echo "Rules updates `fortifyupdate`"
+    - git config --global --add safe.directory /builds/cmis/cmis
+    - uname -a
+    # - sudo apt-get install -y ca-certificates
+    # - sudo cp local-ca.crt /usr/local/share/ca-certificates
+    # - sudo update-ca-certificates
+
+    - fortifyupdate
+    - echo "Analyzing all files"
+    - echo $CI_BUILDS_DIR
+    - sourceanalyzer -verbose -b srcbuild $CI_BUILDS_DIR/cmis/cmis/src/htdocs/**/*
+
+    - echo "Setting FPRNAME"
+    - export FPRNAME=$(date +"%Y%m%d%H%M%S".fpr)
+    - echo "Creating FPR file"
+    - sourceanalyzer -verbose -b srcbuild -scan -f $FPRNAME
+    - echo "Deploying application to fortify"
+    - fortifyclient -debug -url $FORTIFY_URL -authtoken $FORTIFY_TOKEN uploadFPR -file $FPRNAME -application=$PROJECT -applicationVersion=$VERSION
+
+  rules:
+    # - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "development"'
+    #   when: always
+    - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gerrit-generated-dev"'
+      when: always # Do not run the pipeline for these branches
+
+    - when: never # Run the pipeline for all other branches
+
+  artifacts:
+    paths:
+      - $FPRNAME
+
+    expire_in: 1 week
+    # - FPRUtility -information -listIssues -categoryIssueCounts -project $FPRNAME
+    # - FPRUtility -information -listIssues -search -query "[fortify priority order]:critical || [fortify priority order]:high || [fortify priority order]:medium" -project $FPRNAME -outputFormat CSV -f vuln.csv
