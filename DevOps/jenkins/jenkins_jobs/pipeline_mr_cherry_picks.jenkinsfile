@@ -12,7 +12,7 @@ pipeline {
     parameters {
         string(name: 'GITLAB_URL', defaultValue: 'https://gitlab.c2sf.mil', description: 'Base GitLab URL')
         string(name: 'PROJECT_ID', defaultValue: '1853', description: 'GitLab numeric Project ID')
-        string(name: 'BASE_BRANCH', defaultValue: 'production', description: 'Clean base branch to reset from')
+        string(name: 'BASE_BRANCH', defaultValue: 'development', description: 'Clean base branch to reset from')
         string(name: 'TARGET_BRANCH', defaultValue: 'gitlab-generated-dev', description: 'Fetch open MRs targeting this branch')
         string(name: 'INTEGRATION_BRANCH', defaultValue: 'dev-integration', description: 'Disposable branch to rebuild')
         booleanParam(name: 'PUSH_BRANCH', defaultValue: false, description: 'Force-push rebuilt branch to origin')
@@ -35,7 +35,7 @@ pipeline {
                         ## checking
                         cat mrs_raw.json| jq
                         jq '[.[] | select(
-                            (.draft == true))]' mrs_raw.json > mrs_ready.json
+                            (.draft == false))]' mrs_raw.json > mrs_ready.json
                         cat mrs_ready.json | jq
                     """
                     
@@ -64,10 +64,12 @@ pipeline {
                              git checkout -B ${params.INTEGRATION_BRANCH} origin/${params.BASE_BRANCH}
                     """
                      }
-                    def mrs = sh(
-                        script: "jq -r '.[] | \"\\(.iid) \\(.sha) \\(.author.username)\"' mrs_ready.json",
-                        returnStdout: true
-                    ).trim().split('\n')
+                        def rawOutput = sh(
+                            script: "jq -r '.[] | \"\\(.iid) \\(.sha) \\(.author.username)\"' mrs_ready.json",
+                            returnStdout: true
+                        ).trim()
+                        
+                        def mrs = rawOutput ? rawOutput.split('\n') : []
 
                     def applied = []
                     def skippedExisting = []
@@ -131,6 +133,7 @@ Please rebase onto `${params.BASE_BRANCH}` and resolve the conflict. ([Build Log
 
                     echo "=== Resulting Git Log ==="
                     sh "git log --oneline origin/${params.BASE_BRANCH}..HEAD"
+                    sh "git log ${params.INTEGRATION_BRANCH} -5"
                 }
             }
         }
