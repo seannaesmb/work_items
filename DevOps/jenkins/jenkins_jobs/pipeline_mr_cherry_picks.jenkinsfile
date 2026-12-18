@@ -3,6 +3,12 @@ pipeline {
     agent {
         label 'cmis' // Replace with your Jenkins node label
     }
+    
+triggers {
+  gitlab branchFilterType: 'RegexBasedFilter', excludeBranchesSpec: '', includeBranchesSpec: '', noteRegex: 'Jenkins please retry a build', pendingBuildName: '', secretToken: 'xxxxxxxx', skipWorkInProgressMergeRequest: true, sourceBranchRegex: '', targetBranchRegex: 'gitlab-generated-dev', triggerOnNoteRequest: false, triggerOnPush: false, triggerOpenMergeRequestOnPush: 'source'
+}
+
+
 
     options {
         lock(resource: 'dev-integration-build')
