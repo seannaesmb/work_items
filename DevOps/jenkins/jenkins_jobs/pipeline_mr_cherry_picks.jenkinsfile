@@ -1,0 +1,184 @@
+pipeline {
+    // Runs all Git and cherry-pick work on your dedicated node
+    agent {
+        label 'cmis' // Replace with your Jenkins node label
+    }
+
+    options {
+        lock(resource: 'dev-integration-build')
+        disableConcurrentBuilds()
+    }
+
+    parameters {
+        string(name: 'GITLAB_URL', defaultValue: 'https://gitlab.c2sf.mil', description: 'Base GitLab URL')
+        string(name: 'PROJECT_ID', defaultValue: '1853', description: 'GitLab numeric Project ID')
+        string(name: 'BASE_BRANCH', defaultValue: 'production', description: 'Clean base branch to reset from')
+        string(name: 'TARGET_BRANCH', defaultValue: 'gitlab-generated-dev', description: 'Fetch open MRs targeting this branch')
+        string(name: 'INTEGRATION_BRANCH', defaultValue: 'dev-integration', description: 'Disposable branch to rebuild')
+        booleanParam(name: 'PUSH_BRANCH', defaultValue: false, description: 'Force-push rebuilt branch to origin')
+        booleanParam(name: 'COMMENT_ON_CONFLICT', defaultValue: true, description: 'Delete/replace conflict note on GitLab MR')
+    }
+
+    environment {
+        GITLAB_TOKEN = credentials('gitlab_token') // Requires 'api' scope to post/delete notes
+        CONFLICT_MARKER = '<!-- jenkins-conflict -->'
+    }
+
+    stages {
+        stage('Fetch & Filter MRs') {
+            steps {
+                script {
+                    sh """
+                        curl -sS --header "PRIVATE-TOKEN: \${GITLAB_TOKEN}" \
+                          "${params.GITLAB_URL}/api/v4/projects/${params.PROJECT_ID}/merge_requests?state=opened&wip=yes&target_branch=${params.TARGET_BRANCH}&order_by=created_at&sort=asc&per_page=100" \
+                          -o mrs_raw.json
+                        ## checking
+                        cat mrs_raw.json| jq
+                        jq '[.[] | select(
+                            (.draft == true))]' mrs_raw.json > mrs_ready.json
+                        cat mrs_ready.json | jq
+                    """
+                    
+                    def count = sh(script: "jq 'length' mrs_ready.json", returnStdout: true)
+                    echo "$count"
+                    if (count == 0) {
+                        currentBuild.result = 'NOT_BUILT'
+                        error("No non-WIP MRs found targeting '${params.TARGET_BRANCH}'.")
+                    }
+
+                    echo "=== Ready MRs to Cherry-Pick onto '${params.BASE_BRANCH}' (oldest -> newest) ==="
+                    sh """
+                        jq -r '.[] | [("!" + (.iid|tostring)), (.sha[0:8]), (.source_branch), (.title)] | @tsv' mrs_ready.json | column -t -s \$'\\t'
+                    """
+                }
+            }
+        }
+
+        stage('Reset from Production & Cherry-Pick') {
+            steps {
+                script {
+                     withCredentials([gitUsernamePassword(credentialsId: 'jenkins_cmis_token', gitToolName: 'Default')]) {
+                    sh """
+                        git remote -vv
+                             git fetch origin ${params.BASE_BRANCH}
+                             git checkout -B ${params.INTEGRATION_BRANCH} origin/${params.BASE_BRANCH}
+                    """
+                     }
+                    def mrs = sh(
+                        script: "jq -r '.[] | \"\\(.iid) \\(.sha) \\(.author.username)\"' mrs_ready.json",
+                        returnStdout: true
+                    ).trim().split('\n')
+
+                    def applied = []
+                    def skippedExisting = []
+                    def conflicted = []
+
+                    for (line in mrs) {
+                        def parts = line.trim().split(' ')
+                        def iid = parts[0]
+                        def sha = parts[1]
+                        def author = parts[2]
+
+                        def exists = sh(
+                            script: "git log origin/${params.BASE_BRANCH} --grep='(cherry picked from commit ${sha})' --oneline | grep -q .",
+                            returnStatus: true
+                        )
+                        if (exists == 0) {
+                            echo "Skipping MR !${iid} (${sha}) — already in ${params.BASE_BRANCH}"
+                            skippedExisting.add("!${iid}")
+                            continue
+                        }
+                        withCredentials([gitUsernamePassword(credentialsId: 'jenkins_cmis_token', gitToolName: 'Default')]) {
+                         sh "git fetch origin ${sha}"  
+                        echo "Cherry-picking MR !${iid} (${sha})..."
+                        }
+
+                        def pickStatus = sh(
+                            script: "git cherry-pick -x ${sha}",
+                            returnStatus: true
+                        )
+
+                        if (pickStatus != 0) {
+                            echo "WARNING: Conflict detected on MR !${iid} (${sha}). Aborting this pick and continuing..."
+                            sh "git cherry-pick --abort || true"
+                            conflicted.add("!${iid} (${sha.take(8)})")
+
+                            if (params.COMMENT_ON_CONFLICT) {
+                                deletePreviousConflictNotes(iid)
+                               def noteBody = """${env.CONFLICT_MARKER}
+@${author} This MR hit a cherry-pick conflict during the `${params.INTEGRATION_BRANCH}` build (#${env.BUILD_NUMBER}) for commit `${sha.take(8)}` and was skipped.
+
+Please rebase onto `${params.BASE_BRANCH}` and resolve the conflict. ([Build Log](${env.BUILD_URL}console))"""
+                                postMrNote(iid, noteBody)
+                            }
+                        } else {
+                            applied.add("!${iid}")
+                            if (params.COMMENT_ON_CONFLICT) {
+                                // Clear any old conflict warning now that it applies cleanly
+                                deletePreviousConflictNotes(iid)
+                            }
+                        }
+                    }
+
+                    echo "=== Cherry-Pick Summary ==="
+                    echo "Applied:  ${applied ? applied.join(', ') : 'None'}"
+                    echo "Already in ${params.BASE_BRANCH}: ${skippedExisting ? skippedExisting.join(', ') : 'None'}"
+                    echo "Conflicted (skipped): ${conflicted ? conflicted.join(', ') : 'None'}"
+
+                    if (conflicted) {
+                        currentBuild.result = 'UNSTABLE'
+                    }
+
+                    echo "=== Resulting Git Log ==="
+                    sh "git log --oneline origin/${params.BASE_BRANCH}..HEAD"
+                }
+            }
+        }
+
+        // stage('Push Branch') {
+        //     when {
+        //         expression { return params.PUSH_BRANCH }
+        //     }
+        //     steps {
+        //         sshagent(['git-ssh-key']) {
+        //             sh """
+        //                 git push --force-with-lease origin ${params.INTEGRATION_BRANCH}
+        //             """
+        //         }
+            }
+        }
+    
+
+
+def deletePreviousConflictNotes(String mrIid) {
+    sh """
+        curl -sS --header "PRIVATE-TOKEN: \${GITLAB_TOKEN}" \
+          "${params.GITLAB_URL}/api/v4/projects/${params.PROJECT_ID}/merge_requests/${mrIid}/notes?per_page=100" \
+          -o notes_${mrIid}.json
+
+        NOTE_IDS=\$(jq -r '.[] | select(.body | contains("${env.CONFLICT_MARKER}")) | .id' notes_${mrIid}.json)
+
+        for NOTE_ID in \$NOTE_IDS; do
+            echo "Deleting previous conflict note \${NOTE_ID} on MR !${mrIid}..."
+            curl -sS --request DELETE \
+              --header "PRIVATE-TOKEN: \${GITLAB_TOKEN}" \
+              "${params.GITLAB_URL}/api/v4/projects/${params.PROJECT_ID}/merge_requests/${mrIid}/notes/\${NOTE_ID}" \
+              > /dev/null
+        done
+
+        rm -f notes_${mrIid}.json
+    """
+}
+
+def postMrNote(String mrIid, String bodyText) {
+    writeFile file: "note_payload_${mrIid}.json", text: groovy.json.JsonOutput.toJson([body: bodyText])
+    sh """
+        curl -sS --request POST \
+          --header "PRIVATE-TOKEN: \${GITLAB_TOKEN}" \
+          --header "Content-Type: application/json" \
+          --data @note_payload_${mrIid}.json \
+          "${params.GITLAB_URL}/api/v4/projects/${params.PROJECT_ID}/merge_requests/${mrIid}/notes" \
+          > /dev/null
+        rm -f note_payload_${mrIid}.json
+    """
+}
