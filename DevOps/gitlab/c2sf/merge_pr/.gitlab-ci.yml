@@ -6,23 +6,37 @@ default:
 
 workflow:
   rules:
-    # ! Conditions to not run the pipeline
-    # * Merge request event && (Title starts with "Revert" || Source branch starts with "revert-")
-    # * Merge request event
-    # * Commit title starts with "Merge branch"
-    # * Merge request source branch starts with "generated" [gerrit-generated-dev]
-    # * Commit title starts with "Merge <branch> into"
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && ($CI_MERGE_REQUEST_TITLE =~ /^Revert "/ || $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^revert-/) || $CI_PIPELINE_SOURCE == "merge_request_event" || $CI_COMMIT_TITLE =~ /^Merge\s+[bB]ranch/ || $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^\S+generated\S+$/ || $CI_COMMIT_TITLE =~ /^Merge\s+\S+\sinto/ '
+    # 1. Always allow merge train pipelines (otherwise the train can never start)
+    - if: '$CI_MERGE_REQUEST_EVENT_TYPE == "merge_train"'
+      when: always
+
+    # 2. Skip MR pipelines for Revert MRs
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && ($CI_MERGE_REQUEST_TITLE =~ /^Revert "/ || $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^revert-/)'
       when: never
-    - if: "$CI_COMMIT_TITLE =~ /^Revert/"
+
+    # 3. Skip MR pipelines when a UI conflict-resolution commit is pushed
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && ($CI_COMMIT_TITLE =~ /^Merge\s+([bB]ranch|\S+\s+into)/ || $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^\S+generated\S+$/)'
       when: never
-    # - if: '$CI_COMMIT_BRANCH == "gerrit-generated-dev" || $CI_COMMIT_BRANCH == "development"'
-    #   when:
-    #     never
-    # - if: '$CI_COMMIT_BRANCH == "test-gerrit-generate-dev" && $CI_COMMIT_TITLE =~ /^Merge\s+[bB]ranch/'
-    # - if: '$CI_COMMIT_TITLE =~ /^Merge\s+[bB]ranch/'
-    # - if: '$CI_COMMIT_BRANCH == "test-gerrit-generate-dev" && $CI_COMMIT_TITLE =~ /^Merge/'
-    - when: always
+
+    # 4. Run on all other merge request events
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: always
+
+    # 5. Prevent duplicate branch pipelines when an MR is open
+    - if: "$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS"
+      when: never
+
+      #6
+    - if: "$CI_COMMIT_MESSAGE =~ /^Merge branch/i"
+      when: never
+
+    #7
+    - if: '$CI_COMMIT_BRANCH == "gerrit-generated-dev"'
+      when: never
+
+    # 7. Run standard branch pipelines
+    - if: "$CI_COMMIT_BRANCH"
+      when: always
 
 stages: # List of stages for jobs, and their order of execution
   - merge_commit_creation
@@ -60,8 +74,8 @@ merge_creation:
       SOURCE_BRANCH="${CI_COMMIT_REF_NAME}"
       SHORT_SHA="${CI_COMMIT_SHORT_SHA}"
       echo "Checking existing MR's"
-      # Check for any existing MR (open or merged) from this source branch targeting test-gerrit-generate-dev
-      EXISTING_MRS=$(curl --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests?source_branch=${SOURCE_BRANCH}&target_branch=test-gerrit-generate-dev&state=all")
+      # Check for any existing MR (open or merged) from this source branch targeting gitlab-generated-dev
+      EXISTING_MRS=$(curl --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests?source_branch=${SOURCE_BRANCH}&target_branch=gitlab-generated-dev&state=opened")
       echo ${EXISTING_MRS}
 
       echo "Counting now ---"
@@ -70,12 +84,12 @@ merge_creation:
 
       if [ "${MERGED_COUNT}" -gt 0 ]; then
         # Repeat round on a reused branch — disambiguate title/message with short SHA
-        TITLE="[${JIRA_KEY}] ${SUMMARY} (${SHORT_SHA}) | [DEV]"
+        TITLE="[${SOURCE_BRANCH}] ${CI_COMMIT_MESSAGE} (${SHORT_SHA}) | [DEV]"
         SQUASH_MSG="[${JIRA_KEY}] ${SUMMARY} (${SHORT_SHA})"
         echo "In if merged count"
       else
         # First round on this branch
-        TITLE="[${JIRA_KEY}] ${SUMMARY} | [DEV]"
+        TITLE="[${SOURCE_BRANCH}] ${CI_COMMIT_MESSAGE} ${SUMMARY} | [DEV]"
         SQUASH_MSG="[${JIRA_KEY}] ${SUMMARY}"
         echo "In else merged count"
       fi
@@ -96,28 +110,44 @@ merge_creation:
         RESPONSE=$(curl --request POST "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests" \
           --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
           --data-urlencode "source_branch=${SOURCE_BRANCH}" \
-          --data-urlencode "target_branch=test-gerrit-generate-dev" \
-          --data-urlencode "title=${TITLE}" \
-          --data-urlencode "squash_commit_message=${SQUASH_MSG}" \
-          --data-urlencode "squash=true" \
-          --data-urlencode "auto_merge=true")
-          echo "In else of creating new"
+          --data-urlencode "target_branch=gitlab-generated-dev" \
+          --data-urlencode "title=${TITLE}" )
+          # --data-urlencode "squash_commit_message=${SQUASH_MSG}" \
+          # --data-urlencode "squash=true" \
+          #  --data-urlencode "auto_merge=true")
+          echo "In else of creating new" 
 
         NEW_IID=$(echo "${RESPONSE}" | jq '.iid // empty')
+        
+
 
         if [ -z "${NEW_IID}" ]; then
           # 409-style race: another job created it between our check and our POST.
           # Re-fetch by source_branch rather than parsing the error body (per your existing pattern)
           NEW_IID=$(curl --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
-            "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests?source_branch=${SOURCE_BRANCH}&target_branch=test-gerrit-generate-dev&state=opened" \
+            "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests?source_branch=${SOURCE_BRANCH}&target_branch=gitlab-generated-dev&state=opened" \
             | jq '.[0].iid // empty')
             echo "In IF no new id"
         fi
 
-        echo "MR IID: ${NEW_IID}"
-      fi
+        echo "MR_IID=${NEW_IID}" >> build.env
+        echo ${NEW_IID}
 
-      # Resetting Title for TESET
+              
+      fi
+        echo "DEV IID" ${NEW_IID}
+        echo "------------"
+
+
+              # Setting to auto merge
+        sleep 5
+        echo "Setting to auto merge"
+        curl --request PUT "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests/${NEW_IID}/merge" --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
+        --header "Content-Type: application/json" \
+        --data '{"merge_when_pipeline_succeeds": true }'\
+
+
+      # Resetting Title for TEST
       TITLE="[${JIRA_KEY}] ${SUMMARY}"
 
       # =====================================================================
@@ -134,7 +164,7 @@ merge_creation:
 
       echo "-------------${TEST_TITLE}-----------------""
 
-      EXISTING_TEST_MRS=$(curl --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests?source_branch=${SOURCE_BRANCH}&target_branch=${TEST_TARGET_BRANCH}&state=all")
+      EXISTING_TEST_MRS=$(curl --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests?source_branch=${SOURCE_BRANCH}&target_branch=${TEST_TARGET_BRANCH}&state=opened")
       echo ${EXISTING_TEST_MRS}
       echo "-------------${TEST_TITLE}-----------------""
       OPEN_TEST_MR_IID=$(echo "${EXISTING_TEST_MRS}" | jq '[.[] | select(.state == "opened")] | .[0].iid // empty')
@@ -176,19 +206,12 @@ merge_creation:
 
       # MR_IID=$(curl --fail --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests?source_branch=${CI_COMMIT_REF_NAME}&state=opened"| jq -r '.[0].iid')
 
-      # echo "MERGE IID ${MR_IID}"
-      # # * Checks if the merge request already exists, if not it creates a new merge request with the current branch as source and test-gerrit-generate-dev as target
-      # if [ -z "$MR_IID" ] || [ "$MR_IID" == "null" ]; then
-      #   echo "IN IF STATEMENT ---"
-      # curl --fail -X POST --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" --header "Content-Type: application/json" --data '{"source_branch":   "'"${CI_COMMIT_REF_NAME}"'","target_branch": "test-gerrit-generate-dev","title": "'"${MR_TITLE}"'","squash": true}' "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests"
-      # echo "IN ELSE STATEMENT"
-      # fi
-      # MR_IID=$(curl --fail --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests?source_branch=${CI_COMMIT_REF_NAME}&state=opened"| jq -r '.[0].iid')
-
-      # curl --fail -X PUT --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" --header "Content-Type: application/json" --data '{"auto_merge": true}' "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests/${MR_IID}/merge"
   retry: 2
+  artifacts:
+    reports:
+      dotenv: build.env
   rules:
-    - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gerrit-generated-dev"'
+    - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gitlab-generated-dev"'
       when: never # Do not run the pipeline for these branches
     - if: '$CI_PIPELINE_SOURCE != "merge_request_event"'
       when: always
@@ -305,7 +328,7 @@ fortify_version_create:
   rules:
     # - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "development"'
     #   when: always
-    - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gerrit-generated-dev"|| $CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gitlab-generated-dev"|| $CI_PIPELINE_SOURCE == "merge_request_event"'
       when: never # Do not run the pipeline for these branches
 
     - when: always # Run the pipeline for all other branches
@@ -314,7 +337,7 @@ fortify_version_create:
     paths:
       - app.json
       - version_create.json
-      - /opt/fcli
+      # - /opt/fcli
 
 fortify_scan: # This job runs in the build stage, which runs first.
   image: docker-registry.c2sf.mil/factory/fortify-sca:latest
@@ -354,7 +377,7 @@ fortify_scan: # This job runs in the build stage, which runs first.
       # file_count=(`git show --pretty="format:" --name-only`)
 
     - |
-      if [[ $CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gerrit-generated-dev" ]]; then
+      if [[ $CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gitlab-generated-dev" ]]; then
           files_to_scan="$CI_BUILDS_DIR/$CI_PROJECT_PATH/src/htdocs/**/*"
       else 
         # echo "in else --"
@@ -381,9 +404,8 @@ fortify_scan: # This job runs in the build stage, which runs first.
     - sourceanalyzer -verbose -b srcbuild -scan -f $FPRNAME
     - echo "Deploying application to fortify"
     - export VERSION=$CI_COMMIT_REF_NAME
-    #- export VERSION="another-check15"
     - echo $VERSION
-    - fortifyclient -debug -url $FORTIFY_URL -authtoken $FORTIFY_TOKEN uploadFPR -file $FPRNAME -application $PROJECT -applicationVersion $VERSION
+
     - |
       curl -X "GET" \
       "https://fortify.c2sf.mil/api/v1/projectVersions?q=name:$VERSION&projectId=184" \
@@ -394,7 +416,7 @@ fortify_scan: # This job runs in the build stage, which runs first.
   rules:
     # - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "development"'
     #   when: always
-    - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gerrit-generated-dev" || $CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gitlab-generated-dev" || $CI_PIPELINE_SOURCE == "merge_request_event"'
       when: never # Do not run the pipeline for these branches
 
     - when: always # Run the pipeline for all other branches
@@ -454,7 +476,7 @@ fortify_auto_approve:
   rules:
     # - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "development"'
     #   when: always
-    - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gerrit-generated-dev"'
+    - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gitlab-generated-dev"'
       when: never # Do not run the pipeline for these branches
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       when: never
@@ -468,8 +490,6 @@ jira_ticket_apply_fortify_url:
     - job: fortify_version_create
       artifacts: true
   script:
-    # - |
-    #  curl -X "GET" "https://fortify.c2sf.mil/api/v1/projectVersions?q=name:$VERSION&projectId=184" -H "accept: application/json" -H "Authorization: FortifyToken ${FORTIFY_API_TOKEN}" -H "Content-Type: application/json" > app.json
     - |
       if [[ -f version_create.json || -f app.json ]]; then
           if [[ "$( cat version_create.json | jq -c '.responseCode' )" -eq "400" && "$( cat version_create.json | jq -c '.message' )" =~ "duplicate name" ]]; then
@@ -518,7 +538,7 @@ jira_ticket_apply_fortify_url:
       PYEOF
 
   rules:
-    - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gerrit-generated-dev" || $CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gitlab-generated-dev" || $CI_PIPELINE_SOURCE == "merge_request_event"'
       when: never # Do not run the pipeline for these branches
     - when: always # Run the pipeline for all other branches
   artifacts:
@@ -533,8 +553,6 @@ internal_code_scan:
   stage: internal_code_scanners
 
   script:
-    # - |
-    #  curl -X "GET" "https://fortify.c2sf.mil/api/v1/projectVersions?q=name:$VERSION&projectId=184" -H "accept: application/json" -H "Authorization: FortifyToken ${FORTIFY_API_TOKEN}" -H "Content-Type: application/json" > app.json
     - |
       set -o pipefail
       export JIRA_BASE_URL="${JIRA_BASE}"
@@ -638,15 +656,11 @@ internal_code_scan:
       # Exit with original code scan result after artifact is written
       exit $OVERALL_EXIT
 
-      ###
-      ## LABEL - customfield_10272 
-      ## FORTIFY_URL - Staging is - customfield_11300
-      ##---orig--##
-      #curl --fail --show-error -X PUT   "https://jira.c2sf.mil/rest/api/2/issue/$issue_key"   -H 'accept: application/json'   -H "Authorization: Bearer $JIRA_TOKEN"   -H 'Content-Type: application/json' -d '{ "fields": { "customfield_16919":"'"https://fortify.c2sf.mil/html/ssc/version/$id_creation"'"} }'
-
   rules:
-    - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gerrit-generated-dev"'
+    - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gitlab-generated-dev"'
       when: never # Do not run the pipeline for these branches
+    - if: $CI_MERGE_REQUEST_EVENT_TYPE == "merge_train"
+      when: always
     - when: always # Run the pipeline for all other branches
   artifacts:
     reports:
@@ -666,11 +680,10 @@ fortify_scan_merge_request:
 
   script:
     - echo "Getting files to scan"
-    - git config --global --add safe.directory /builds/cmis/cmis_current_clone-2026
+    - git config --global --add safe.directory /builds/cmis/cmis
     - export files_to_scan=""
     - export file_count=0
 
-    # - git config --global --add safe.directory /builds/cmis/cmis
     - git log -6
     - |
       git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
@@ -683,20 +696,9 @@ fortify_scan_merge_request:
         git diff --name-only \
         origin/"$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"...HEAD
 
-    # - file_count=(`git show --pretty="format:" --name-only $CI_MERGE_REQUEST_SOURCE_BRANCH_SHA^1..$CI_MERGE_REQUEST_TARGET_BRANCH_SHA`)
-    # - |
-    # for line in ${file_count[@]}; do
-    #         if [[ ${#file_count[*]} -gt "1" ]]; then
-    #           files_to_scan+="$line "
-    #         else
-    #          files_to_scan+="$line"
-    #         fi
-    #     echo $line
-    #       done
     - sourceanalyzer -b srcbuild -clean
     - sourceanalyzer -verbose -b srcbuild @changed_files.txt
     - sourceanalyzer -b srcbuild -scan -f $CI_MERGE_REQUEST_ID.fpr
-    - fortifyclient -debug -url $FORTIFY_URL -authtoken $FORTIFY_TOKEN uploadFPR -file $CI_MERGE_REQUEST_ID.fpr -application $PROJECT -applicationVersion $CI_MERGE_REQUEST_ID
 
     - |
       FPRUtility -Xmx2G -project $CI_MERGE_REQUEST_ID.fpr -information  -search -query "[fortify priority order]:critical"
@@ -716,7 +718,7 @@ fortify_scan_merge_request:
     - |
       # FILE_CONTENT="$(cat $CI_MERGE_REQUEST_ID.fpr)" 
       # # FILE_CONTENT="HI CHECKING"
-
+      if [[ $CI_MERGE_REQUEST_EVENT_TYPE = "" ]]; then
       ID=$(cat app.json | grep -oP '"id":\s*\K[0-9]+'| head -n1)
       echo $ID
 
@@ -741,12 +743,29 @@ fortify_scan_merge_request:
           echo "$FPR_CRITICAL"
           echo "\`\`\`"
         } > "$TEMP_FILE"
+         else
+          # Create a temporary file to hold the message
+          TEMP_FILE=$(mktemp)
 
-          # # Post the comment using Project Access Token
-          # curl --fail --request POST \ 
-          #   --header "PRIVATE-TOKEN: $GITLABPOST" \
-          #   --data-urlencode "body@$TEMP_FILE" \
-          #   "$CI_API_V4_URL/projects/$CI_MERGE_REQUEST_TARGET_PROJECT_ID/merge_requests/$CI_MERGE_REQUEST_IID/notes"
+          # Write the message line by line
+          {
+            echo "### Fortify Scan Results"
+            echo ""
+            echo ""
+            echo "HIGH issues found:"
+            FPR_HIGH=$(FPRUtility -Xmx2G -project "$CI_MERGE_REQUEST_ID.fpr" -information -search -query "[fortify priority order]:HIGH")
+            echo "\`\`\`"
+            echo "$FPR_HIGH"
+            echo "\`\`\`"
+            echo ""
+            echo "CRITICAL issues found:"
+            FPR_CRITICAL=$(FPRUtility -Xmx2G -project "$CI_MERGE_REQUEST_ID.fpr" -information -search -query "[fortify priority order]:CRITICAL")
+            echo "\`\`\`"
+            echo "$FPR_CRITICAL"
+            echo "\`\`\`"
+          } > "$TEMP_FILE"
+        fi
+
 
           # Clean up
 
@@ -754,49 +773,26 @@ fortify_scan_merge_request:
 
       # MESSAGE="### 📄 Report Output
 
-      #   \`\`\`
-
-      #   Fortify URL https://fortify.c2sf.mil/html/ssc/version/$CI_MERGE_REQUEST_ID
-      #   "HIGH issues found"
-      #   "$(FPRUtility -Xmx2G -project $CI_MERGE_REQUEST_ID.fpr -information  -search -query "[fortify priority order]:HIGH")"
-      #   "CRITICAL issues found"
-      #   "$(FPRUtility -Xmx2G -project $CI_MERGE_REQUEST_ID.fpr -information  -search -query "[fortify priority order]:CRITICAL")"
-      #   \`\`\`
-      #   "
     - |
       echo "Testing job token..."
       echo "CI_PROJECT_ID=$CI_PROJECT_ID"
       echo "CI_PROJECT_PATH=$CI_PROJECT_PATH"
 
               curl --request POST \
-                --header "PRIVATE-TOKEN: $GITLABPOST" \
+                --header "PRIVATE-TOKEN: $GITLAB_TOKEN" \
                 --data-urlencode body@"$TEMP_FILE" \
                 "$CI_API_V4_URL/projects/$CI_PROJECT_ID/merge_requests/$CI_MERGE_REQUEST_IID/notes"
 
       rm -f "$TEMP_FILE"
 
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && ($CI_MERGE_REQUEST_TARGET_BRANCH_NAME =~ /^check-development/)'
-      when: always
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && ($CI_MERGE_REQUEST_TARGET_BRANCH_NAME =~ /^gitlab-generated-dev/ || $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "development")'
+      when: never
 
   artifacts:
     paths:
       - $CI_BUILDS_DIR/$CI_PROJECT_PATH/$CI_MERGE_REQUEST_ID.fpr
 
-# semgrep-sast:
-#   image: docker-registry.c2sf.mil/cmis/returntocorp/semgrep:latest
-#   stage: test
-#   rules:
-#     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-#   script:
-#     - git --version
-#     - git config --global http.sslVerify false
-#     - semgrep ci --config=p/coldfusion --gitlab-sast --no-suppress-errors --debug
-
-#   artifacts:
-#     reports:
-#       sast: semgrep.sast.json
-#     when: always
 pipeline_summary:
   image: docker-registry.c2sf.mil/cmis/rockylinux:latest
   stage: report
@@ -920,7 +916,7 @@ pipeline_summary:
       #   exit 1
       # fi
   rules:
-    - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gerrit-generated-dev"'
+    - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gitlab-generated-dev"'
       when: never # Do not run the pipeline for these branches
     - if: '$CI_PIPELINE_SOURCE != "merge_request_event"'
       when: always
@@ -938,9 +934,6 @@ fortify_scan_branches_core: #
     - echo "Rules updates `fortifyupdate`"
     - git config --global --add safe.directory /builds/cmis/cmis
     - uname -a
-    # - sudo apt-get install -y ca-certificates
-    # - sudo cp local-ca.crt /usr/local/share/ca-certificates
-    # - sudo update-ca-certificates
 
     - fortifyupdate
     - echo "Analyzing all files"
@@ -955,9 +948,9 @@ fortify_scan_branches_core: #
     - fortifyclient -debug -url $FORTIFY_URL -authtoken $FORTIFY_TOKEN uploadFPR -file $FPRNAME -application=$PROJECT -applicationVersion=$VERSION
 
   rules:
-    # - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "development"'
-    #   when: always
-    - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gerrit-generated-dev"'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - if: '$FULL_SCAN == "TRUE" && ($CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gitlab-generated-dev")'
       when: always # Do not run the pipeline for these branches
 
     - when: never # Run the pipeline for all other branches
@@ -967,5 +960,3 @@ fortify_scan_branches_core: #
       - $FPRNAME
 
     expire_in: 1 week
-    # - FPRUtility -information -listIssues -categoryIssueCounts -project $FPRNAME
-    # - FPRUtility -information -listIssues -search -query "[fortify priority order]:critical || [fortify priority order]:high || [fortify priority order]:medium" -project $FPRNAME -outputFormat CSV -f vuln.csv
