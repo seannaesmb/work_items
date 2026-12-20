@@ -20,7 +20,7 @@
       "link.type": "10532"
     },
     "Child Of": {
-      "link.type": "10532"
+      "link.type": "10531"
     },
     "Attachment" : {
       "jira.field" : "attachment"
@@ -72,6 +72,12 @@
     },
     "comment": {
       "jira.field": "comment"
+    },
+    "gov_name": {
+     "existing.custom.field": "18486"
+    },
+    "gov_email": {
+     "existing.custom.field": "18514"
     },
     "id": {
       "jira.field": "issue-id"
@@ -415,7 +421,9 @@
       "Technical debt": "Task",
       "External Ticket": "Task",
       "Story": "Story",
-      "Review task": "Sub-task"
+      "Review task": "Sub-task",
+      "Test case": "Sub-task",
+      "Test plan": "Sub-task"
     },
     "status": {
       "1": "13202",
