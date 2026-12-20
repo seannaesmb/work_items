@@ -1,0 +1,195 @@
+pipeline {
+    agent {
+        label 'cmis'
+    }
+    
+triggers {
+  gitlab branchFilterType: 'RegexBasedFilter', excludeBranchesSpec: '', includeBranchesSpec: '', noteRegex: 'Jenkins please retry a build', pendingBuildName: '', secretToken: '4433319065386eebd1219b2056721057', skipWorkInProgressMergeRequest: true, sourceBranchRegex: '', targetBranchRegex: 'development', triggerOnNoteRequest: false, triggerOnPush: false, triggerOpenMergeRequestOnPush: 'source'
+}
+    options {
+        lock(resource: 'generated-dev-build')
+        disableConcurrentBuilds()
+    }
+
+    parameters {
+        string(name: 'GITLAB_URL', defaultValue: 'https://gitlab.c2sf.mil', description: 'Base GitLab URL')
+        string(name: 'PROJECT_ID', defaultValue: '1853', description: 'GitLab numeric Project ID')
+        string(name: 'BASE_BRANCH', defaultValue: 'development', description: 'Clean UAT base branch to reset from')
+        string(name: 'TARGET_BRANCH', defaultValue: 'development', description: 'Fetch open non-draft MRs targeting this branch')
+        string(name: 'INTEGRATION_BRANCH', defaultValue: 'gitlab-generated-dev', description: 'Disposable branch to rebuild')
+        booleanParam(name: 'PUSH_BRANCH', defaultValue: false, description: 'Force-push rebuilt branch to origin')
+        booleanParam(name: 'COMMENT_ON_CONFLICT', defaultValue: true, description: 'Delete/replace conflict note on GitLab MR')
+    }
+
+    environment {
+        GITLAB_TOKEN = credentials('gitlab_token') // Requires 'api' scope to post/delete notes
+        CONFLICT_MARKER = '<!-- jenkins-conflict -->'
+    }
+    stages {
+        
+        stage('Fetch & Filter MRs') {
+            steps {
+                script {
+                    sh """
+                        curl -sS --header "PRIVATE-TOKEN: \${GITLAB_TOKEN}" \\
+                            "${params.GITLAB_URL}/api/v4/projects/${params.PROJECT_ID}/merge_requests?state=opened&wip=no&target_branch=${params.TARGET_BRANCH}&order_by=created_at&sort=asc&per_page=100" \\
+                            -o mrs_raw.json
+
+                        jq '[.[] | select(.draft != true and .work_in_progress != true)]' mrs_raw.json > mrs_ready.json
+                    """
+
+                    def count = sh(script: "jq 'length' mrs_ready.json", returnStdout: true).trim().toInteger()
+                    echo "Found ${count} ready (non-draft) MR(s) targeting '${params.TARGET_BRANCH}'."
+
+                    if (count > 0) {
+                        sh """
+                            ls -ltrh
+                            jq -r '.[] | [("!" + (.iid|tostring)), (.source_branch), (.title)] | @tsv' mrs_ready.json | column -t -s \$'\\t'
+                        """
+                    }
+                }
+            }
+        }
+stage('Checkout Repo') {
+    steps {
+        checkout scmGit(branches: [[name: '*/development']], extensions: [cloneOption(depth: 100, noTags: true, reference: '', shallow: true)], userRemoteConfigs: [[credentialsId: 'jenkins_cmis_token', url: 'https://gitlab.c2sf.mil/cmis/cmis.git']])
+    }
+}
+        stage('Reset & Merge Ready MRs') {
+            steps {
+                script {
+                    withCredentials([gitUsernamePassword(credentialsId: 'jenkins_cmis_token', gitToolName: 'Default')]) {
+                        sh """
+                            git fetch origin --prune
+                            git checkout -B ${params.INTEGRATION_BRANCH} --no-track origin/${params.BASE_BRANCH}
+                        """
+                    }
+
+                    def rawLines = sh(
+                        script: "jq -r '.[] | \"\\(.iid)|\\(.source_branch)|\\(.author.username)\"' mrs_ready.json",
+                        returnStdout: true
+                    ).trim()
+
+                    def mrs = rawLines ? rawLines.split('\n') : []
+                    def merged = []
+                    def skippedExisting = []
+                    def conflicted = []
+
+                    for (line in mrs) {
+                        def parts = line.trim().split('\\|')
+                        if (parts.size() < 3) continue
+                        def iid = parts[0]
+                        def sourceBranch = parts[1]
+                        def author = parts[2]
+
+                        // Skip if branch ref doesn't exist on remote
+                        def branchExists = sh(
+                            script: "git show-ref --verify --quiet refs/remotes/origin/${sourceBranch}",
+                            returnStatus: true
+                        )
+                        if (branchExists != 0) {
+                            echo "WARNING: Remote branch origin/${sourceBranch} not found for MR !${iid}."
+                            conflicted.add("!${iid} (${sourceBranch} - missing)")
+                            continue
+                        }
+
+                        // Skip if already an ancestor of HEAD
+                        def isAncestor = sh(
+                            script: "git merge-base --is-ancestor origin/${sourceBranch} HEAD",
+                            returnStatus: true
+                        )
+                        if (isAncestor == 0) {
+                            echo "Skipping MR !${iid} (${sourceBranch}) — already merged into ${params.INTEGRATION_BRANCH}"
+                            skippedExisting.add("!${iid}")
+                            continue
+                        }
+
+                        echo "Merging MR !${iid} (origin/${sourceBranch}) into ${params.INTEGRATION_BRANCH}..."
+                        def mergeStatus = sh(
+                            script: "git merge --no-ff --no-edit -m 'Auto-merge MR !${iid} (${sourceBranch}) into ${params.INTEGRATION_BRANCH}' origin/${sourceBranch}",
+                            returnStatus: true
+                        )
+
+                        if (mergeStatus != 0) {
+                            echo "WARNING: Merge conflict on MR !${iid} (${sourceBranch}). Aborting and continuing..."
+                            sh "git merge --abort || true"
+                            conflicted.add("!${iid} (${sourceBranch})")
+
+                            if (params.COMMENT_ON_CONFLICT) {
+                                deletePreviousConflictNotes(iid)
+                                def noteBody = """${env.CONFLICT_MARKER}
+@${author} This MR hit a merge conflict during the `${params.INTEGRATION_BRANCH}` build (#${env.BUILD_NUMBER}) for branch `${sourceBranch}` and was skipped.
+
+Please resolve conflicts against `${params.BASE_BRANCH}` (without merging `${params.INTEGRATION_BRANCH}` into your feature branch). ([Build Log](${env.BUILD_URL}console))"""
+                                postMrNote(iid, noteBody)
+                            }
+                        } else {
+                            merged.add("!${iid}")
+                            if (params.COMMENT_ON_CONFLICT) {
+                                deletePreviousConflictNotes(iid)
+                            }
+                        }
+                    }
+
+                    echo "=== Merge Summary ==="
+                    echo "Merged: ${merged ? merged.join(', ') : 'None'}"
+                    echo "Already merged: ${skippedExisting ? skippedExisting.join(', ') : 'None'}"
+                    echo "Conflicted (skipped): ${conflicted ? conflicted.join(', ') : 'None'}"
+
+                    if (conflicted) {
+                        currentBuild.result = 'UNSTABLE'
+                        currentBuild.description = "Conflicts: ${conflicted.join(', ')}"
+                    } else {
+                        currentBuild.description = merged ? "Merged: ${merged.join(', ')}" : "Clean reset (no new MRs)"
+                    }
+
+                    sh "git log --oneline origin/${params.BASE_BRANCH}..HEAD"
+                }
+            }
+        }
+
+        // stage('Push Branch') {
+        //     when {
+        //         expression { return params.PUSH_BRANCH }
+        //     }
+        //     steps {
+        //         sshagent(['git-ssh-key']) {
+        //             sh "git push --force-with-lease origin ${params.INTEGRATION_BRANCH}"
+        //         }
+        //     }
+        // }
+    }
+}
+
+def deletePreviousConflictNotes(String mrIid) {
+    sh """
+        curl -sS --header "PRIVATE-TOKEN: \${GITLAB_TOKEN}" \\
+            "${params.GITLAB_URL}/api/v4/projects/${params.PROJECT_ID}/merge_requests/${mrIid}/notes?per_page=100" \\
+            -o notes_${mrIid}.json
+
+        NOTE_IDS=\$(jq -r '.[] | select(.body | contains("${env.CONFLICT_MARKER}")) | .id' notes_${mrIid}.json)
+
+        for NOTE_ID in \$NOTE_IDS; do
+            echo "Deleting previous conflict note \${NOTE_ID} on MR !${mrIid}..."
+            curl -sS --request DELETE \\
+                --header "PRIVATE-TOKEN: \${GITLAB_TOKEN}" \\
+                "${params.GITLAB_URL}/api/v4/projects/${params.PROJECT_ID}/merge_requests/${mrIid}/notes/\${NOTE_ID}" \\
+                > /dev/null
+        done
+
+        rm -f notes_${mrIid}.json
+    """
+}
+
+def postMrNote(String mrIid, String bodyText) {
+    writeFile file: "note_payload_${mrIid}.json", text: groovy.json.JsonOutput.toJson([body: bodyText])
+    sh """
+        curl -sS --request POST \\
+            --header "PRIVATE-TOKEN: \${GITLAB_TOKEN}" \\
+            --header "Content-Type: application/json" \\
+            --data @note_payload_${mrIid}.json \\
+            "${params.GITLAB_URL}/api/v4/projects/${params.PROJECT_ID}/merge_requests/${mrIid}/notes" \\
+            > /dev/null
+        rm -f note_payload_${mrIid}.json
+    """
+}

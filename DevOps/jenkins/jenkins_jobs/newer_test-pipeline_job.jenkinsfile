@@ -1,0 +1,129 @@
+pipeline {
+    agent {
+        label 'cmis'
+    }
+triggers {
+  gitlab branchFilterType: 'NameBasedFilter', excludeBranchesSpec: '', includeBranchesSpec: 'development', noteRegex: 'Jenkins please retry a build', pendingBuildName: '', secretToken: '2a4238de5b5d16dbbe8c733961310b0', skipWorkInProgressMergeRequest: true, sourceBranchRegex: '', targetBranchRegex: '', triggerOnAcceptedMergeRequest: true, triggerOnMergeRequest: false, triggerOnNoteRequest: false, triggerOnPush: false, triggerOpenMergeRequestOnPush: 'never'
+}
+
+    options {
+        lock(resource: 'development-reset')
+        disableConcurrentBuilds()
+    }
+
+    parameters {
+        booleanParam(name: 'DRY_RUN', defaultValue: true, description: 'List UAT merges to replay without resetting or pushing')
+        string(name: 'GIT_REPO_URL', defaultValue: 'https://gitlab.c2sf.mil/cmis/cmis.git', description: 'Repository URL')
+        string(name: 'PROD_BRANCH', defaultValue: 'production', description: 'Clean base branch')
+        string(name: 'DEV_BRANCH', defaultValue: 'development', description: 'UAT branch to reset and replay')
+    }
+
+    stages {
+        stage('Checkout / Sync Repo') {
+            steps {
+                withCredentials([gitUsernamePassword(credentialsId: 'jenkins_cmis_token', gitToolName: 'Default')]) {
+                    sh '''
+                        if [ ! -d ".git" ]; then
+                            git clone --filter=blob:none "${GIT_REPO_URL}" .
+                        fi
+                        git fetch origin --prune
+                    '''
+                }
+            }
+        }
+
+        stage('Reset & Replay development') {
+            steps {
+                script {
+                    withCredentials([gitUsernamePassword(credentialsId: 'jenkins_cmis_token', gitToolName: 'Default')]) {
+                        def rc = sh(returnStatus: true, script: '''#!/usr/bin/env bash
+set -euo pipefail
+
+PROD_BRANCH="${PROD_BRANCH:-production}"
+DEV_BRANCH="${DEV_BRANCH:-development}"
+DRY_RUN="${DRY_RUN:-true}"
+
+echo "==> Current origin/${DEV_BRANCH}: $(git rev-parse origin/${DEV_BRANCH})"
+echo "==> Current origin/${PROD_BRANCH}: $(git rev-parse origin/${PROD_BRANCH})"
+
+RAW_CANDIDATES="$(mktemp)"
+REPLAY_LIST="$(mktemp)"
+trap 'rm -f "$RAW_CANDIDATES" "$REPLAY_LIST"' EXIT
+
+git log --first-parent --merges --reverse --format='%P|%s' "origin/${DEV_BRANCH}" | \
+while IFS='|' read -r PARENTS SUBJECT; do
+  SECOND_PARENT="$(awk '{print $2}' <<< "$PARENTS")"
+  [[ -z "$SECOND_PARENT" ]] && continue
+
+  if git merge-base --is-ancestor "$SECOND_PARENT" "origin/${PROD_BRANCH}"; then
+    continue
+  fi
+
+  if [[ "$SUBJECT" =~ Merge\\ branch\\ \\'([^\\']+)\\' ]]; then
+    KEY="${BASH_REMATCH[1]}"
+  else
+    KEY="$SECOND_PARENT"
+  fi
+
+  echo "${KEY}|${SECOND_PARENT}|${SUBJECT}" >> "$RAW_CANDIDATES"
+done
+
+if [[ -s "$RAW_CANDIDATES" ]]; then
+  tac "$RAW_CANDIDATES" | awk -F'|' '!seen[$1]++' | tac > "$REPLAY_LIST"
+fi
+
+echo "==> Active UAT merges to replay:"
+if [[ -s "$REPLAY_LIST" ]]; then
+  cat "$REPLAY_LIST"
+else
+  echo "  (None — ${DEV_BRANCH} will match ${PROD_BRANCH} cleanly)"
+fi
+
+if [[ "$DRY_RUN" == "true" ]]; then
+  echo "==> DRY_RUN=true — stopping before resetting ${DEV_BRANCH}."
+  exit 0
+fi
+
+git checkout -B "$DEV_BRANCH" --no-track "origin/${PROD_BRANCH}"
+
+HAS_CONFLICTS=0
+CONFLICT_LOG="dev_reset_conflicts.txt"
+: > "$CONFLICT_LOG"
+
+if [[ -s "$REPLAY_LIST" ]]; then
+  while IFS='|' read -r KEY SHA SUBJECT; do
+    echo "--> Replaying: ${KEY} (${SHA:0:8}) | ${SUBJECT}"
+    if git merge-base --is-ancestor "$SHA" HEAD; then
+      echo "    Already an ancestor of HEAD. Skipping."
+      continue
+    fi
+
+    if git merge --no-ff --no-edit -m "Replay UAT merge: ${SUBJECT}" "$SHA"; then
+      echo "    SUCCESS"
+    else
+      echo "    CONFLICT replaying ${KEY} (${SHA:0:8}). Aborting..."
+      git merge --abort || true
+      echo "${KEY} (${SHA:0:8}) - ${SUBJECT}" >> "$CONFLICT_LOG"
+      HAS_CONFLICTS=1
+    fi
+  done < "$REPLAY_LIST"
+fi
+
+git push origin "$DEV_BRANCH" --force-with-lease
+
+if [[ "$HAS_CONFLICTS" -ne 0 ]]; then
+  exit 2
+fi
+''')
+                        if (rc == 2) {
+                            currentBuild.result = 'UNSTABLE'
+                            currentBuild.description = 'Conflicts: ' + readFile('dev_reset_conflicts.txt').trim().replaceAll('\n', ', ')
+                        } else if (rc != 0) {
+                            error("Reset script failed with exit code ${rc}")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

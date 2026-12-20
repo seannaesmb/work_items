@@ -10,7 +10,7 @@ workflow:
     - if: '$CI_MERGE_REQUEST_EVENT_TYPE == "merge_train"'
       when: always
 
-    # 2. Skip MR pipelines for Revert MRs
+    # 2. Skip MR pipelines for Reavert MRs
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && ($CI_MERGE_REQUEST_TITLE =~ /^Revert "/ || $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^revert-/)'
       when: never
 
@@ -73,72 +73,74 @@ merge_creation:
       SUMMARY="${SUMMARY}"                        # from first commit subject or Jira ticket summary
       SOURCE_BRANCH="${CI_COMMIT_REF_NAME}"
       SHORT_SHA="${CI_COMMIT_SHORT_SHA}"
-      echo "Checking existing MR's"
-      # Check for any existing MR (open or merged) from this source branch targeting gitlab-generated-dev
-      EXISTING_MRS=$(curl --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests?source_branch=${SOURCE_BRANCH}&target_branch=gitlab-generated-dev&state=opened")
-      echo ${EXISTING_MRS}
 
-      echo "Counting now ---"
-      # Count how many merged MRs already exist for this branch (i.e., is this a repeat round?)
-      MERGED_COUNT=$(echo "${EXISTING_MRS}" | jq '[.[] | select(.state == "merged")] | length')
+      #! Removing the merge creation/checking for gitlab-generated-dev
 
-      if [ "${MERGED_COUNT}" -gt 0 ]; then
-        # Repeat round on a reused branch — disambiguate title/message with short SHA
-        TITLE="DRAFT: [${SOURCE_BRANCH}] ${CI_COMMIT_MESSAGE} (${SHORT_SHA}) | [DEV]"
-        SQUASH_MSG="[${JIRA_KEY}] ${SUMMARY} (${SHORT_SHA})"
-        echo "In if merged count"
-      else
-        # First round on this branch
-        TITLE="DRAFT: [${SOURCE_BRANCH}] ${CI_COMMIT_MESSAGE} ${SUMMARY} | [DEV]"
-        SQUASH_MSG="[${JIRA_KEY}] ${SUMMARY}"
-        echo "In else merged count"
-      fi
-      echo ${SQUASH_MSG}
+      # echo "Checking existing MR's"
+      # # Check for any existing MR (open or merged) from this source branch targeting gitlab-generated-dev
+      # EXISTING_MRS=$(curl --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests?source_branch=${SOURCE_BRANCH}&target_branch=gitlab-generated-dev&state=opened")
+      # echo ${EXISTING_MRS}
 
-      # Check for an already-OPEN MR to avoid creating a duplicate (reuse instead)
-      OPEN_MR_IID=$(echo "${EXISTING_MRS}" | jq '[.[] | select(.state == "opened")] | .[0].iid // empty')
+      # echo "Counting now ---"
+      # # Count how many merged MRs already exist for this branch (i.e., is this a repeat round?)
+      # MERGED_COUNT=$(echo "${EXISTING_MRS}" | jq '[.[] | select(.state == "merged")] | length')
 
-      if [ -n "${OPEN_MR_IID}" ]; then
-        echo "Open MR !${OPEN_MR_IID} already exists for ${SOURCE_BRANCH} — updating title/squash message only"
-        curl --request PUT "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests/${OPEN_MR_IID}" \
-          --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
-          --data-urlencode "title=${TITLE}" \
-          --data-urlencode "squash_commit_message=${SQUASH_MSG}"
-          echo "In if already exist"
-      else
-        echo "Creating new MR for ${SOURCE_BRANCH}"
-        RESPONSE=$(curl --request POST "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests" \
-          --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
-          --data-urlencode "source_branch=${SOURCE_BRANCH}" \
-          --data-urlencode "target_branch=gitlab-generated-dev" \
-          --data-urlencode "title=${TITLE}" \
-          --data-urlencode "draft=true")
-          # --data-urlencode "squash_commit_message=${SQUASH_MSG}" \
-          # --data-urlencode "squash=true" \
-          #  --data-urlencode "auto_merge=true")
+      # if [ "${MERGED_COUNT}" -gt 0 ]; then
+      #   # Repeat round on a reused branch — disambiguate title/message with short SHA
+      #   TITLE="[${SOURCE_BRANCH}] ${CI_COMMIT_MESSAGE} (${SHORT_SHA}) | [DEV]"
+      #   SQUASH_MSG="[${JIRA_KEY}] ${SUMMARY} (${SHORT_SHA})"
+      #   echo "In if merged count"
+      # else
+      #   # First round on this branch
+      #   TITLE="[${SOURCE_BRANCH}] ${CI_COMMIT_MESSAGE} ${SUMMARY} | [DEV]"
+      #   SQUASH_MSG="[${JIRA_KEY}] ${SUMMARY}"
+      #   echo "In else merged count"
+      # fi
+      # echo ${SQUASH_MSG}
+
+      # # Check for an already-OPEN MR to avoid creating a duplicate (reuse instead)
+      # OPEN_MR_IID=$(echo "${EXISTING_MRS}" | jq '[.[] | select(.state == "opened")] | .[0].iid // empty')
+
+      # if [ -n "${OPEN_MR_IID}" ]; then
+      #   echo "Open MR !${OPEN_MR_IID} already exists for ${SOURCE_BRANCH} — updating title/squash message only"
+      #   curl --request PUT "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests/${OPEN_MR_IID}" \
+      #     --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
+      #     --data-urlencode "title=${TITLE}" \
+      #     --data-urlencode "squash_commit_message=${SQUASH_MSG}"
+      #     echo "In if already exist"
+      # else
+      #   echo "Creating new MR for ${SOURCE_BRANCH}"
+      #   RESPONSE=$(curl --request POST "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests" \
+      #     --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
+      #     --data-urlencode "source_branch=${SOURCE_BRANCH}" \
+      #     --data-urlencode "target_branch=gitlab-generated-dev" \
+      #     --data-urlencode "title=${TITLE}")
+      #     # --data-urlencode "squash_commit_message=${SQUASH_MSG}" \
+      #     # --data-urlencode "squash=true" \
+      #     #  --data-urlencode "auto_merge=true")
           
-          echo "In else of creating new" 
+      #     echo "In else of creating new" 
 
-        NEW_IID=$(echo "${RESPONSE}" | jq '.iid // empty')
+      #   NEW_IID=$(echo "${RESPONSE}" | jq '.iid // empty')
         
 
 
-        if [ -z "${NEW_IID}" ]; then
-          # 409-style race: another job created it between our check and our POST.
-          # Re-fetch by source_branch rather than parsing the error body (per your existing pattern)
-          NEW_IID=$(curl --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
-            "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests?source_branch=${SOURCE_BRANCH}&target_branch=gitlab-generated-dev&state=opened" \
-            | jq '.[0].iid // empty')
-            echo "In IF no new id"
-        fi
+      #   if [ -z "${NEW_IID}" ]; then
+      #     # 409-style race: another job created it between our check and our POST.
+      #     # Re-fetch by source_branch rather than parsing the error body (per your existing pattern)
+      #     NEW_IID=$(curl --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
+      #       "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests?source_branch=${SOURCE_BRANCH}&target_branch=gitlab-generated-dev&state=opened" \
+      #       | jq '.[0].iid // empty')
+      #       echo "In IF no new id"
+      #   fi
 
-        echo "MR_IID=${NEW_IID}" >> build.env
-        echo ${NEW_IID}
+      #   echo "MR_IID=${NEW_IID}" >> build.env
+      #   echo ${NEW_IID}
 
               
-      fi
-        echo "DEV IID" ${NEW_IID}
-        echo "------------"
+      # fi
+      #   echo "DEV IID" ${NEW_IID}
+      #   echo "------------"
 
 
         #       # Setting to auto merge
@@ -147,10 +149,11 @@ merge_creation:
         # curl --request PUT "https://${CI_SERVER_HOST}/api/v4/projects/${CI_PROJECT_ID}/merge_requests/${NEW_IID}/merge" --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
         # --header "Content-Type: application/json" \
         # --data '{"merge_when_pipeline_succeeds": true }'\
+      #! Removing the merge creation/checking for gitlab-generated-dev
 
 
       # Resetting Title for TEST
-      TITLE="[${JIRA_KEY}] ${SUMMARY}"
+      TITLE="[${JIRA_KEY}] ${SUMMARY}" 
 
       # =====================================================================
       # SECOND MR: source_branch -> test  (squash, DRAFT, standby for UAT)
@@ -161,7 +164,7 @@ merge_creation:
       TEST_TARGET_BRANCH="development"   # <-- confirm this matches your actual UAT-bound branch name
 
       # GitLab recognizes a leading "Draft: " title prefix and sets draft=true automatically
-      TEST_TITLE="Draft: [${JIRA_KEY}] ${SUMMARY} | [UAT]"
+      TEST_TITLE="[${JIRA_KEY}] ${SUMMARY} | [UAT]"
       TEST_SQUASH_MSG="${SQUASH_MSG}"   # squash message stays clean — no "Draft:" baked into test history
 
       echo "-------------${TEST_TITLE}-----------------""
@@ -186,8 +189,7 @@ merge_creation:
           --data-urlencode "target_branch=${TEST_TARGET_BRANCH}" \
           --data-urlencode "title=${TEST_TITLE}" \
           --data-urlencode "squash_commit_message=${TEST_SQUASH_MSG}" \
-          --data-urlencode "squash=true"\
-          --data-urlencode "draft=true")
+          --data-urlencode "squash=true")
           echo "In else of creating new test MR"
 
         NEW_TEST_IID=$(echo "${TEST_RESPONSE}" | jq '.iid // empty')
