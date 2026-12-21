@@ -17,7 +17,7 @@ triggers {
         string(name: 'BASE_BRANCH', defaultValue: 'development', description: 'Clean UAT base branch to reset from')
         string(name: 'TARGET_BRANCH', defaultValue: 'development', description: 'Fetch open non-draft MRs targeting this branch')
         string(name: 'INTEGRATION_BRANCH', defaultValue: 'gitlab-generated-dev', description: 'Disposable branch to rebuild')
-        booleanParam(name: 'PUSH_BRANCH', defaultValue: false, description: 'Force-push rebuilt branch to origin')
+        // booleanParam(name: 'PUSH_BRANCH', defaultValue: false, description: 'Force-push rebuilt branch to origin')
         booleanParam(name: 'COMMENT_ON_CONFLICT', defaultValue: true, description: 'Delete/replace conflict note on GitLab MR')
     }
 
@@ -52,7 +52,8 @@ triggers {
         }
 stage('Checkout Repo') {
     steps {
-        checkout scmGit(branches: [[name: '*/development']], extensions: [cloneOption(depth: 100, noTags: true, reference: '', shallow: true)], userRemoteConfigs: [[credentialsId: 'jenkins_cmis_token', url: 'https://gitlab.c2sf.mil/cmis/cmis.git']])
+        // deleteDir()
+        checkout scmGit(branches: [[name: '*/development']], extensions: [cloneOption(noTags: true)], userRemoteConfigs: [[credentialsId: 'jenkins_cmis_token', url: 'https://gitlab.c2sf.mil/cmis/cmis.git']])
     }
 }
         stage('Reset & Merge Ready MRs') {
@@ -62,6 +63,7 @@ stage('Checkout Repo') {
                         sh """
                             git fetch origin --prune
                             git checkout -B ${params.INTEGRATION_BRANCH} --no-track origin/${params.BASE_BRANCH}
+                            git rev-parse --is-shallow-repository
                         """
                     }
 
@@ -148,16 +150,22 @@ Please resolve conflicts against `${params.BASE_BRANCH}` (without merging `${par
             }
         }
 
-        // stage('Push Branch') {
-        //     when {
-        //         expression { return params.PUSH_BRANCH }
-        //     }
-        //     steps {
-        //         sshagent(['git-ssh-key']) {
-        //             sh "git push --force-with-lease origin ${params.INTEGRATION_BRANCH}"
-        //         }
-        //     }
-        // }
+        stage('Push Branch') {
+            // when {
+            //     expression { return params.PUSH_BRANCH }
+            // }
+            steps {
+          sh '''
+            git remote add 7e_dev ssh://utincsmc7e.cloud.disa.mil:/mnt/local/repo/cmis || true
+            git push -f 7e_dev HEAD
+            
+          '''
+                      //git push --force HEAD:refs/for/${params.INTEGRATION_BRANCH}
+
+                    //             sh "git push --force-with-lease origin ${params.INTEGRATION_BRANCH}"
+                // }
+            }
+        }
     }
 }
 
