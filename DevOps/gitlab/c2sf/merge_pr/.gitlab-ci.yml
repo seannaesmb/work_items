@@ -64,7 +64,8 @@ merge_creation:
   stage: merge_commit_creation
   script:
     - |
-      JIRA_KEY=$(git log -1 --pretty=%B | grep -oE 'CE2N-[0-9]+' | head -1)
+      # JIRA_KEY=$(git log -1 --pretty=%B | grep -oE 'CE2N-[0-9]+' | head -1)
+      JIRA_KEY=$(git show -s --format=%B | head -n1 | sed -ne 's/^\(.*\s\)\?[^A-Za-z0-9]*\(\(CE2N\)-[0-9]\+\)[^A-Za-z0-9]*\(\s.*\)\?$/\2/p')
       if [ -z "${JIRA_KEY}" ]; then
         echo "ERROR: No CE2N-<number> key found in branch/commit — failing job"
       exit 1
@@ -333,7 +334,7 @@ fortify_version_create:
   rules:
     # - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "development"'
     #   when: always
-    - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gitlab-generated-dev"|| $CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gitlab-generated-dev"'
       when: never # Do not run the pipeline for these branches
 
     - when: always # Run the pipeline for all other branches
@@ -368,15 +369,24 @@ fortify_scan: # This job runs in the build stage, which runs first.
     - export files_to_scan=""
     - export file_count=0
     - |
-      if [ "$CI_COMMIT_BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
+      if [ -n "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" ]; then
+          # MR pipeline: get ALL files changed across the entire Merge Request
           mapfile -t file_count < <(
-              git show --pretty="format:" --name-only HEAD | sort -u
+              git diff --name-only "${CI_MERGE_REQUEST_DIFF_BASE_SHA}...${CI_COMMIT_SHA}" | sort -u
           )
-      else
+      elif [ -n "${CI_COMMIT_BEFORE_SHA:-}" ] && [ "$CI_COMMIT_BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+          # Branch push pipeline: get files changed in this push
           mapfile -t file_count < <(
               git diff --name-only "${CI_COMMIT_BEFORE_SHA}..${CI_COMMIT_SHA}" | sort -u
           )
+      else
+          # Fallback (first push of a branch with no prior SHA)
+          mapfile -t file_count < <(
+              git show --pretty="format:" --name-only HEAD | sort -u
+          )
       fi
+
+      printf 'Changed files:\n%s\n' "${file_count[@]}"
 
       echo "$file_count"
       # file_count=(`git show --pretty="format:" --name-only`)
@@ -387,6 +397,10 @@ fortify_scan: # This job runs in the build stage, which runs first.
       else 
         # echo "in else --"
         echo ${#file_count[*]}
+        if [[ ${#file_count[@]} -eq 0 ]]; then
+          echo "No files listed under htdocs, exiting"
+          exit 0
+        fi
         echo " Post file count"
         for line in "${file_count[@]}"; do
               if [[ ${#file_count[*]} -gt "1" ]]; then 
@@ -421,7 +435,7 @@ fortify_scan: # This job runs in the build stage, which runs first.
   rules:
     # - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "development"'
     #   when: always
-    - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gitlab-generated-dev" || $CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gitlab-generated-dev"'
       when: never # Do not run the pipeline for these branches
 
     - when: always # Run the pipeline for all other branches
@@ -483,8 +497,6 @@ fortify_auto_approve:
     #   when: always
     - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gitlab-generated-dev"'
       when: never # Do not run the pipeline for these branches
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      when: never
     - when: always # Run the pipeline for all other branches
 
 jira_ticket_apply_fortify_url:
@@ -664,7 +676,7 @@ internal_code_scan:
   rules:
     - if: '$CI_COMMIT_BRANCH == "production" || $CI_COMMIT_BRANCH == "development" || $CI_COMMIT_BRANCH == "gitlab-generated-dev"'
       when: never # Do not run the pipeline for these branches
-    - if: $CI_MERGE_REQUEST_EVENT_TYPE == "merge_train"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       when: always
     - when: always # Run the pipeline for all other branches
   artifacts:
